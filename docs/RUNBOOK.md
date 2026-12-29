@@ -33,7 +33,7 @@ sudo systemctl start potolki-leads.service
 sudo systemctl status potolki-leads.service --no-pager
 ```
 
-Штатный перезапуск не отправляет сообщение о падении (ExecStopPost видит `SERVICE_RESULT=success` и молчит).
+Штатный перезапуск не отправляет сообщение о падении (systemd не вызывает OnFailure при успешной остановке).
 
 После правки `.env`:
 
@@ -44,15 +44,16 @@ sudo systemctl restart potolki-leads.service
 ## Как устроены watchdog и уведомление о падении
 
 - В unit: `Type=notify`, `WatchdogSec=60`. Приложение отправляет `READY=1` и каждые 20 секунд `WATCHDOG=1` через `sd_notify`.
-- Если процесс завис и перестал слать watchdog, systemd убивает его, перезапускает (`Restart=always`) и вызывает `ExecStopPost`.
-- `ExecStopPost` запускает `scripts/notify_failure.py` и при аварийной причине (`signal`, `exit-code`, `watchdog`, `timeout` и т.п.) пишет в Telegram чат менеджера.
-- Отдельный unit `potolki-leads-failure@.service` подключен через `OnFailure=` и срабатывает, когда сервис окончательно перешёл в failed (например, исчерпан лимит перезапусков).
-- Повторы уведомлений о падении ограничены 30 секундами, чтобы при цикле падений не засыпать чат.
+- Если процесс завис и перестал слать watchdog, systemd убивает его и перезапускает (`Restart=always`).
+- Отдельный unit `potolki-leads-failure@.service` подключен через `OnFailure=`. Он срабатывает при аварийном завершении сервиса (SIGKILL, ненулевой код выхода, watchdog, timeout) и запускает `scripts/notify_failure.py`, который пишет в Telegram чат менеджера причину, время и команду для просмотра логов.
+- Штатная остановка (`systemctl stop` или `restart` с корректным завершением) сообщение не отправляет.
+- Повторы уведомлений ограничены 30 секундами, чтобы при цикле падений не засыпать чат.
 
 Проверка:
 
 ```bash
-sudo systemctl kill -s SIGKILL potolki-leads.service
+sudo systemctl kill --kill-whom=main -s SIGKILL potolki-leads.service
+sleep 8
 sudo systemctl status potolki-leads.service --no-pager
 ```
 

@@ -68,8 +68,8 @@ sudo -u potolki /opt/potolki-leads/.venv/bin/python /opt/potolki-leads/scripts/s
 ## 6:40-7:20 Падение и автоподъём
 
 ```bash
-sudo systemctl kill -s SIGKILL potolki-leads.service
-sleep 6
+sudo systemctl kill --kill-whom=main -s SIGKILL potolki-leads.service
+sleep 8
 sudo systemctl status potolki-leads.service --no-pager
 ```
 

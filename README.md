@@ -10,7 +10,7 @@
 - Менеджеру в Telegram приходит краткая сводка по заявке. Текст уведомления собирается кодом из проверенных структурированных полей.
 - Голосовые сообщения скачиваются из Telegram и расшифровываются локально (faster-whisper, русский язык, без внешних платных API). Расшифровка попадает в диалог и в карточку.
 - Сайт: форма на FastAPI и `POST /api/leads`, тот же пайплайн, источник "Сайт".
-- Работает под systemd: автозапуск, `Restart=always`, watchdog через `WatchdogSec` и `sd_notify`, сообщение о падении в Telegram (OnFailure unit + ExecStopPost).
+- Работает под systemd: автозапуск, `Restart=always`, watchdog через `WatchdogSec` и `sd_notify`, сообщение о падении в Telegram через отдельный OnFailure unit.
 - Повторная синхронизация: если Trello или Telegram временно недоступны, заявка сохраняется в SQLite и синхронизируется фоновым циклом.
 
 ## Защита от prompt injection

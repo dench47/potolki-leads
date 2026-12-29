@@ -14,7 +14,6 @@ Group=potolki
 WorkingDirectory=/opt/potolki-leads
 EnvironmentFile=/opt/potolki-leads/.env
 ExecStart=/opt/potolki-leads/.venv/bin/python -m app.main
-ExecStopPost=/opt/potolki-leads/.venv/bin/python /opt/potolki-leads/scripts/notify_failure.py --unit %n --result ${SERVICE_RESULT:-unknown}
 Restart=always
 RestartSec=5
 TimeoutStopSec=20

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Send a crash notification to the manager Telegram chat from systemd.
 
-Used by:
-  - ExecStopPost of potolki-leads.service (every abnormal stop: crash, kill, watchdog timeout)
-  - potolki-leads-failure@.service (OnFailure unit, sends with --always)
+Used by potolki-leads-failure@.service (OnFailure unit of potolki-leads.service).
+Sends a crash notification when the service fails (signal, exit code, watchdog, timeout).
 """
 from __future__ import annotations
 
