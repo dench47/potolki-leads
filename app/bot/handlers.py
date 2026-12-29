@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -31,6 +32,16 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
             await message.answer(text[:4000])
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to send Telegram reply: %s", type(exc).__name__)
+
+    async def typing_loop(chat_id: int, bot) -> None:
+        try:
+            while True:
+                await bot.send_chat_action(chat_id, ChatAction.TYPING)
+                await asyncio.sleep(4)
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001
+            return
 
     @router.message(CommandStart())
     async def handle_start(message: Message) -> None:
@@ -68,8 +79,8 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
         if message.voice.file_size and message.voice.file_size > settings.max_voice_bytes:
             await safe_answer(message, "Голосовое сообщение слишком длинное. Напишите, пожалуйста, текстом.")
             return
+        typing_task = asyncio.create_task(typing_loop(message.chat.id, message.bot))
         try:
-            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
             lead = engine.get_or_create_lead_for_user(user.id, user.username, user.first_name)
             file = await message.bot.get_file(message.voice.file_id)
             if not file.file_path:
@@ -85,11 +96,12 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
             if not transcript:
                 reply = "Не удалось распознать голосовое сообщение. Напишите, пожалуйста, текстом."
             else:
-                await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
                 reply = await engine.handle_client_message(lead.id, transcript, kind="voice")
         except Exception as exc:  # noqa: BLE001
             logger.error("voice handler error: %s", type(exc).__name__)
             reply = "Не получилось обработать голосовое. Напишите, пожалуйста, текстом или повторите чуть позже."
+        finally:
+            typing_task.cancel()
         await safe_answer(message, reply)
 
     @router.message(F.text)

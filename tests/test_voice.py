@@ -8,32 +8,41 @@ from app.store import LeadStore
 from tests.helpers import FakeNotifier, FakeTrello, make_settings
 
 
-class _FakeSegment:
-    def __init__(self, text: str):
-        self.text = text
-
-
-class _FakeModel:
-    def __init__(self) -> None:
-        self.calls: list[dict] = []
-
-    def transcribe(self, path: str, **kwargs):
-        self.calls.append({"path": path, **kwargs})
-        segments = [_FakeSegment(" Здравствуйте "), _FakeSegment(""), _FakeSegment("квартира сорок метров ")]
-        return segments, {"language": "ru"}
-
-
-async def test_faster_whisper_transcriber_uses_ru_local_model(tmp_path: Path) -> None:
+async def test_faster_whisper_transcriber_runs_worker_subprocess(tmp_path: Path, monkeypatch) -> None:
     settings = make_settings(tmp_path)
     transcriber = FasterWhisperTranscriber(settings)
-    fake_model = _FakeModel()
-    transcriber._model = fake_model  # skip heavy model loading in unit test
+    calls: dict = {}
+
+    async def fake_run(cmd, cwd, timeout):
+        calls["cmd"] = cmd
+        calls["cwd"] = cwd
+        calls["timeout"] = timeout
+        return 0, " Здравствуйте   квартира сорок метров ".encode("utf-8"), b""
+
+    monkeypatch.setattr("app.bot.voice._run_worker_process", fake_run)
     audio = tmp_path / "voice.ogg"
     audio.write_bytes(b"fake audio")
     text = await transcriber.transcribe(audio)
     assert text == "Здравствуйте квартира сорок метров"
-    assert fake_model.calls[0]["language"] == "ru"
-    assert fake_model.calls[0]["vad_filter"] is True
+    assert calls["cmd"][1:3] == ["-m", "app.bot.voice_worker"]
+    assert calls["cmd"][3] == str(audio)
+    assert calls["timeout"] == 180.0
+
+
+async def test_faster_whisper_transcriber_returns_empty_on_worker_failure(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    settings = make_settings(tmp_path)
+    transcriber = FasterWhisperTranscriber(settings)
+
+    async def failing_run(cmd, cwd, timeout):
+        return 1, b"", b"boom"
+
+    monkeypatch.setattr("app.bot.voice._run_worker_process", failing_run)
+    audio = tmp_path / "voice.ogg"
+    audio.write_bytes(b"fake audio")
+    with pytest.raises(RuntimeError):
+        await transcriber.transcribe(audio)
 
 
 async def test_voice_transcript_goes_to_card_as_voice_comment(
