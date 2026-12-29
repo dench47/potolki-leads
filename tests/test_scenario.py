@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+from app.domain.models import STATUS_COMPLETED, STATUS_IN_PROGRESS
+from app.llm.base import Extraction, ExtractionError
+from app.services.engine import DialogueEngine
+from app.store import LeadStore
+from tests.helpers import (
+    FakeNotifier,
+    FakeTrello,
+    ScriptedExtractor,
+    complete_lead,
+)
+
+
+async def test_full_dialog_fallback_creates_card_comments_and_notification(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+) -> None:
+    lead, first_reply = await engine.start_new(101, "client_user", "Иван")
+    assert "объект" in first_reply.lower()
+
+    reply = await engine.handle_client_message(lead.id, "Квартира")
+    assert store.get_lead(lead.id).object_type == "квартира"  # type: ignore[union-attr]
+    assert "площад" in reply.lower()
+
+    reply = await engine.handle_client_message(lead.id, "45")
+    assert store.get_lead(lead.id).area_m2 == 45.0  # type: ignore[union-attr]
+    assert "срок" in reply.lower()
+
+    reply = await engine.handle_client_message(lead.id, "в течение месяца")
+    assert store.get_lead(lead.id).deadline == "в течение месяца"  # type: ignore[union-attr]
+    assert "телефон" in reply.lower()
+
+    reply = await engine.handle_client_message(lead.id, "8 911 403-50-75")
+    final_lead = store.get_lead(lead.id)
+    assert final_lead is not None
+    assert final_lead.status == STATUS_COMPLETED
+    assert final_lead.phone == "+7 911 403-50-75"
+    assert "Заявка принята" in reply
+    assert "+7 911 403-50-75" in reply
+    assert final_lead.notified is True
+    assert final_lead.trello_card_id == "card1"
+    assert final_lead.trello_card_url == "https://trello.com/c/card1"
+
+    assert len(trello.cards) == 1
+    card = trello.cards[0]
+    assert card["name"] == "Заявка: Иван, квартира, 45 м²"
+    assert "Источник: Telegram" in card["desc"]
+    assert "Контакт: Иван @client_user" in card["desc"]
+    assert "Телефон: +7 911 403-50-75" in card["desc"]
+    assert "Объект: квартира" in card["desc"]
+    assert "Метраж: 45 м²" in card["desc"]
+    assert "Срок: в течение месяца" in card["desc"]
+
+    assert len(notifier.messages) == 1
+    note = notifier.messages[0]
+    assert "Новая заявка: Telegram" in note["text"]
+    assert "Иван @client_user, +7 911 403-50-75" in note["text"]
+    assert "Объект: квартира" in note["text"]
+    assert "Метраж: 45 м²" in note["text"]
+    assert "Срок: в течение месяца" in note["text"]
+    assert "https://trello.com/c/card1" in note["text"]
+    assert note["card_url"] == "https://trello.com/c/card1"
+
+    comments = [text for _card_id, text in trello.comments]
+    assert len(comments) == store.count_messages(lead.id) == 9
+    assert comments[0].startswith("Бот: Здравствуйте!")
+    assert "Клиент: Квартира" in comments
+    assert "Клиент: 45" in comments
+    assert "Клиент: в течение месяца" in comments
+    assert "Клиент: 8 911 403-50-75" in comments
+    assert comments[-1].startswith("Бот: Спасибо, Иван! Заявка принята.")
+    assert all(card_id == "card1" for card_id, _ in trello.comments)
+
+
+async def test_message_after_completion_is_added_to_card(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+) -> None:
+    lead = await complete_lead(engine, store)
+    comments_before = len(trello.comments)
+    notifications_before = len(notifier.messages)
+
+    reply = await engine.handle_client_message(lead.id, "Забыл сказать: нужен матовый потолок")
+    assert "менеджер" in reply.lower()
+
+    assert len(notifier.messages) == notifications_before
+    new_comments = [text for _card_id, text in trello.comments[comments_before:]]
+    assert any("Клиент: Забыл сказать: нужен матовый потолок" in text for text in new_comments)
+    assert any(text.startswith("Бот: Спасибо, передал ваше сообщение менеджеру.") for text in new_comments)
+
+
+async def test_start_or_resume(engine: DialogueEngine, store: LeadStore) -> None:
+    lead, _ = await engine.start_new(202, "u202", "Пётр")
+    resumed_lead, reply = await engine.start_or_resume(202, "u202", "Пётр")
+    assert resumed_lead.id == lead.id
+    assert "Продолжим" in reply
+    assert "объект" in reply.lower()
+
+    await complete_lead(engine, store, telegram_user_id=203)
+    new_lead, reply = await engine.start_or_resume(203, "u203", "Пётр")
+    assert new_lead.id != lead.id
+    assert "Здравствуйте" in reply
+
+
+async def test_first_message_without_start_gets_greeting(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead = engine.get_or_create_lead_for_user(555, "no_start_user", "Ольга")
+    reply = await engine.handle_client_message(lead.id, "Квартира 50 метров")
+    assert reply.startswith("Здравствуйте!")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.object_type == "квартира"
+    assert saved.area_m2 == 50.0
+    assert "срок" in reply.lower()
+
+
+async def test_all_fields_in_one_message_with_llm(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    extractor = ScriptedExtractor(
+        [
+            Extraction(
+                object_type="квартира",
+                area_m2=50,
+                deadline="срочно",
+                phone="89114035075",
+                reply="Отлично, всё записал.",
+            )
+        ]
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(301, "u301", "Пётр")
+    reply = await engine.handle_client_message(
+        lead.id, "Квартира 50 кв.м, нужно срочно, тел 8 911 403 50 75"
+    )
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.status == STATUS_COMPLETED
+    assert saved.object_type == "квартира"
+    assert saved.area_m2 == 50.0
+    assert saved.deadline == "срочно"
+    assert saved.phone == "+7 911 403-50-75"
+    assert "Заявка принята" in reply
+    assert len(trello.cards) == 1
+    assert len(notifier.messages) == 1
+
+
+async def test_llm_reply_is_used_before_next_question(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    extractor = ScriptedExtractor([Extraction(reply="Понял, спасибо.")])
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(302, "u302", "Анна")
+    reply = await engine.handle_client_message(lead.id, "Квартира")
+    assert reply.startswith("Понял, спасибо.")
+    assert "объект" in reply.lower()
+    assert len(trello.cards) == 0
+    assert len(notifier.messages) == 0
+
+
+async def test_llm_error_falls_back_to_rules(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    extractor = ScriptedExtractor([ExtractionError("network down")])
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(303, "u303", "Ирина")
+    reply = await engine.handle_client_message(lead.id, "Квартира 45 кв.м, тел 89114035075")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.object_type == "квартира"
+    assert saved.area_m2 == 45.0
+    assert saved.phone == "+7 911 403-50-75"
+    assert "срок" in reply.lower()
+    assert len(extractor.calls) == 1
+
+
+async def test_trello_failure_notifies_and_retries_later(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+) -> None:
+    trello.fail_create = True
+    lead = await complete_lead(engine, store)
+    assert lead.trello_card_id is None
+    assert lead.notified is True
+    assert len(notifier.messages) == 1
+    assert "создаётся" in notifier.messages[0]["text"]
+    assert notifier.messages[0]["card_url"] is None
+    assert len(trello.comments) == 0
+
+    # Trello is back: retry loop creates the card and posts all comments.
+    trello.fail_create = False
+    await engine.sync_pending_once()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.trello_card_id == "card1"
+    assert len(trello.cards) == 1
+    assert len(trello.comments) == store.count_messages(lead.id)
+    assert len(notifier.messages) == 1  # no duplicate notification
+
+
+async def test_notifier_failure_is_retried(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+) -> None:
+    notifier.fail = True
+    lead = await complete_lead(engine, store)
+    assert lead.trello_card_id == "card1"
+    assert lead.notified is False
+    assert len(trello.comments) == store.count_messages(lead.id)
+    assert len(notifier.messages) == 0
+
+    notifier.fail = False
+    await engine.sync_pending_once()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.notified is True
+    assert len(notifier.messages) == 1
+
+
+async def test_comment_failure_is_retried(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+) -> None:
+    trello.fail_comments = True
+    lead = await complete_lead(engine, store)
+    assert lead.trello_card_id == "card1"
+    assert lead.notified is True
+    assert len(trello.comments) == 0
+
+    trello.fail_comments = False
+    await engine.sync_pending_once()
+    total = store.count_messages(lead.id)
+    assert len(trello.comments) == total
+    assert len(notifier.messages) == 1
+    # all messages are marked synced now
+    assert store.list_unsynced_messages(lead.id) == []
+
+
+async def test_in_progress_lead_is_not_synced(engine: DialogueEngine, store: LeadStore) -> None:
+    lead, _ = await engine.start_new(404, "u404", "Гость")
+    assert store.get_lead(lead.id).status == STATUS_IN_PROGRESS  # type: ignore[union-attr]
+    assert store.list_pending_leads() == []

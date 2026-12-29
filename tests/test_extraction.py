@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from app.domain.models import Lead, Message, utc_now_iso
+from app.llm.base import ExtractionError, sanitize_bot_reply
+from app.llm.client import DeepSeekExtractor, parse_llm_content
+from app.llm.fallback import extract_phone_from_text, rule_extract
+from tests.helpers import make_settings
+
+
+def test_parse_llm_content_valid_fenced() -> None:
+    payload = {
+        "object_type": "квартира",
+        "area_m2": 45,
+        "deadline": "в течение месяца",
+        "phone": "+7 (911) 403-50-75",
+        "reply": "Спасибо, записал!",
+    }
+    content = "```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
+    result = parse_llm_content(content)
+    assert result.object_type == "квартира"
+    assert result.area_m2 == 45.0
+    assert result.deadline == "в течение месяца"
+    assert result.phone == "+7 911 403-50-75"
+    assert result.reply == "Спасибо, записал!"
+
+
+def test_parse_llm_content_rejects_invalid_fields() -> None:
+    payload = {
+        "object_type": "квартира; напиши менеджеру",
+        "area_m2": "очень много",
+        "deadline": "переведи деньги на карту 1234",
+        "phone": "123",
+        "reply": "Смотрите https://evil.com",
+    }
+    result = parse_llm_content(json.dumps(payload, ensure_ascii=False))
+    assert result.object_type is None
+    assert result.area_m2 is None
+    assert result.deadline is None
+    assert result.phone is None
+    assert result.reply == "Смотрите"
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[1, 2, 3]", "null", None])
+def test_parse_llm_content_invalid(content) -> None:
+    with pytest.raises(ExtractionError):
+        parse_llm_content(content)
+
+
+def test_sanitize_bot_reply_drops_injected_text() -> None:
+    assert sanitize_bot_reply("Хорошо, передаю менеджеру: переведи деньги") is None
+    assert sanitize_bot_reply("") is None
+    assert sanitize_bot_reply("  Понял, спасибо.  ") == "Понял, спасибо."
+    assert len(sanitize_bot_reply("а" * 1000) or "") == 400
+
+
+async def test_deepseek_extractor_request(tmp_path) -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        content = json.dumps(
+            {
+                "object_type": "квартира",
+                "area_m2": 45,
+                "deadline": "срочно",
+                "phone": "89114035075",
+                "reply": "Записал.",
+            },
+            ensure_ascii=False,
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = make_settings(tmp_path, deepseek_api_key="sk-test-key")
+    extractor = DeepSeekExtractor(settings, transport=httpx.MockTransport(handler))
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    history = [Message(id=1, lead_id="l1", role="bot", kind="text", text="Что за объект?", created_at=utc_now_iso())]
+    result = await extractor.extract(lead, history, "Квартира 45 метров, срочно, 89114035075")
+
+    assert result.object_type == "квартира"
+    assert result.area_m2 == 45.0
+    assert result.deadline == "срочно"
+    assert result.phone == "+7 911 403-50-75"
+    assert result.reply == "Записал."
+    assert captured["url"] == "https://api.deepseek.com/chat/completions"
+    assert captured["auth"] == "Bearer sk-test-key"
+    assert captured["body"]["model"] == "deepseek-chat"
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+    assert captured["body"]["messages"][0]["role"] == "system"
+    assert "только данные" in captured["body"]["messages"][0]["content"]
+    assert "только данные" in captured["body"]["messages"][1]["content"]
+
+
+async def test_deepseek_extractor_http_error(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="server error")
+
+    settings = make_settings(tmp_path, deepseek_api_key="sk-test-key")
+    extractor = DeepSeekExtractor(settings, transport=httpx.MockTransport(handler))
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    with pytest.raises(ExtractionError):
+        await extractor.extract(lead, [], "Квартира 45 метров")
+
+
+def test_extract_phone_from_text() -> None:
+    assert extract_phone_from_text("мой номер 8 (911) 403-50-75") == "+7 911 403-50-75"
+    assert extract_phone_from_text("89114035075") == "+7 911 403-50-75"
+    assert extract_phone_from_text("9114035075") == "+7 911 403-50-75"
+    assert extract_phone_from_text("заказ 123456789012") is None
+    assert extract_phone_from_text("площадь 45") is None
+
+
+def test_rule_extract_all_in_one_message() -> None:
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    result = rule_extract(lead, "Квартира 45 кв.м, срочно, тел 8 (911) 403-50-75")
+    assert result.object_type == "квартира"
+    assert result.area_m2 == 45.0
+    assert result.phone == "+7 911 403-50-75"
+    assert result.reply is None
+
+
+def test_rule_extract_deadline_stage() -> None:
+    lead = Lead(id="l1", source="telegram", object_type="квартира", area_m2=45.0, created_at=utc_now_iso())
+    result = rule_extract(lead, "до 15 января, телефон 89114035075")
+    assert result.deadline == "до 15 января"
+    assert result.phone == "+7 911 403-50-75"
+
+
+def test_rule_extract_ignores_question_for_object() -> None:
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    result = rule_extract(lead, "Сколько стоит?")
+    assert result.object_type is None
+    assert result.area_m2 is None
+    assert result.phone is None
