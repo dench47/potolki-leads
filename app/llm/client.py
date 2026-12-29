@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import json
+import re
+
+import httpx
+
+from app.config import Settings
+from app.domain.models import Lead, Message
+from app.domain.validation import (
+    normalize_area,
+    normalize_deadline,
+    normalize_phone,
+    strict_object,
+)
+from app.llm.base import Extraction, ExtractionError, Extractor, sanitize_bot_reply
+from app.llm.prompts import SYSTEM_PROMPT, build_user_prompt
+
+_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+
+
+def parse_llm_content(content: object) -> Extraction:
+    if not isinstance(content, str) or not content.strip():
+        raise ExtractionError("Empty LLM content")
+    cleaned = _FENCE_RE.sub("", content.strip()).strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        raise ExtractionError("LLM content is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ExtractionError("LLM JSON is not an object")
+    return Extraction(
+        object_type=strict_object(data.get("object_type")),
+        area_m2=normalize_area(data.get("area_m2")),
+        deadline=normalize_deadline(data.get("deadline")),
+        phone=normalize_phone(data.get("phone")),
+        reply=sanitize_bot_reply(data.get("reply")),
+    )
+
+
+class DeepSeekExtractor(Extractor):
+    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
+        self.api_key = settings.deepseek_api_key
+        self.base_url = settings.deepseek_base_url.rstrip("/")
+        self.model = settings.deepseek_model
+        self.timeout = settings.deepseek_timeout_sec
+        self._transport = transport
+
+    async def extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_user_prompt(lead, history, text)},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.3,
+            "max_tokens": 500,
+            "stream": False,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout, connect=5.0),
+                transport=self._transport,
+            ) as client:
+                response = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                )
+        except httpx.HTTPError as exc:
+            raise ExtractionError(f"DeepSeek request failed: {type(exc).__name__}") from None
+        if response.status_code != 200:
+            raise ExtractionError(f"DeepSeek HTTP {response.status_code}")
+        try:
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise ExtractionError("DeepSeek returned unexpected response shape") from None
+        return parse_llm_content(content)

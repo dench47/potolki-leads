@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import sqlite3
+import threading
+import uuid
+from pathlib import Path
+
+from app.domain.models import (
+    Lead,
+    Message,
+    STATUS_COMPLETED,
+    STATUS_IN_PROGRESS,
+    utc_now_iso,
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS leads (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'in_progress',
+    telegram_user_id INTEGER,
+    telegram_username TEXT,
+    name TEXT,
+    object_type TEXT,
+    area_m2 REAL,
+    deadline TEXT,
+    phone TEXT,
+    injection_flag INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    trello_card_id TEXT,
+    trello_card_url TEXT,
+    notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_leads_tg ON leads(telegram_user_id);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_id TEXT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text',
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    trello_synced INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id);
+"""
+
+_LEAD_UPDATE_COLUMNS = {
+    "status",
+    "telegram_username",
+    "name",
+    "object_type",
+    "area_m2",
+    "deadline",
+    "phone",
+    "injection_flag",
+    "completed_at",
+    "trello_card_id",
+    "trello_card_url",
+    "notified",
+}
+
+
+class LeadStore:
+    def __init__(self, db_path: str | Path):
+        self.db_path = str(db_path)
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    @staticmethod
+    def _row_to_lead(row: sqlite3.Row) -> Lead:
+        return Lead(
+            id=row["id"],
+            source=row["source"],
+            status=row["status"],
+            telegram_user_id=row["telegram_user_id"],
+            telegram_username=row["telegram_username"],
+            name=row["name"],
+            object_type=row["object_type"],
+            area_m2=row["area_m2"],
+            deadline=row["deadline"],
+            phone=row["phone"],
+            injection_flag=bool(row["injection_flag"]),
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
+            trello_card_id=row["trello_card_id"],
+            trello_card_url=row["trello_card_url"],
+            notified=bool(row["notified"]),
+        )
+
+    @staticmethod
+    def _row_to_message(row: sqlite3.Row) -> Message:
+        return Message(
+            id=row["id"],
+            lead_id=row["lead_id"],
+            role=row["role"],
+            kind=row["kind"],
+            text=row["text"],
+            created_at=row["created_at"],
+            trello_synced=bool(row["trello_synced"]),
+        )
+
+    # --- leads
+
+    def create_lead(
+        self,
+        source: str,
+        telegram_user_id: int | None = None,
+        telegram_username: str | None = None,
+        name: str | None = None,
+    ) -> Lead:
+        lead = Lead(
+            id=uuid.uuid4().hex,
+            source=source,
+            status=STATUS_IN_PROGRESS,
+            telegram_user_id=telegram_user_id,
+            telegram_username=telegram_username,
+            name=name,
+            created_at=utc_now_iso(),
+        )
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO leads (id, source, status, telegram_user_id, telegram_username, name, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    lead.id,
+                    lead.source,
+                    lead.status,
+                    lead.telegram_user_id,
+                    lead.telegram_username,
+                    lead.name,
+                    lead.created_at,
+                ),
+            )
+            self._conn.commit()
+        return lead
+
+    def get_lead(self, lead_id: str) -> Lead | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        return self._row_to_lead(row) if row else None
+
+    def get_latest_lead_for_user(self, telegram_user_id: int) -> Lead | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM leads WHERE telegram_user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (telegram_user_id,),
+            ).fetchone()
+        return self._row_to_lead(row) if row else None
+
+    def update_lead(self, lead_id: str, **fields: object) -> None:
+        clean: dict[str, object] = {}
+        for key, value in fields.items():
+            if key not in _LEAD_UPDATE_COLUMNS:
+                raise ValueError(f"Unexpected lead column: {key}")
+            if isinstance(value, bool):
+                value = int(value)
+            clean[key] = value
+        if not clean:
+            return
+        assignments = ", ".join(f"{key} = ?" for key in clean)
+        values = list(clean.values()) + [lead_id]
+        with self._lock:
+            self._conn.execute(f"UPDATE leads SET {assignments} WHERE id = ?", values)
+            self._conn.commit()
+
+    def try_mark_completed(self, lead_id: str, completed_at: str | None = None) -> bool:
+        completed_at = completed_at or utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE leads SET status = ?, completed_at = ? WHERE id = ? AND status != ?",
+                (STATUS_COMPLETED, completed_at, lead_id, STATUS_COMPLETED),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_pending_leads(self) -> list[Lead]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT l.* FROM leads l
+                WHERE l.status = ?
+                  AND (
+                    l.trello_card_id IS NULL
+                    OR l.notified = 0
+                    OR EXISTS (
+                        SELECT 1 FROM messages m
+                        WHERE m.lead_id = l.id AND m.trello_synced = 0
+                    )
+                  )
+                ORDER BY l.created_at ASC
+                """,
+                (STATUS_COMPLETED,),
+            ).fetchall()
+        return [self._row_to_lead(r) for r in rows]
+
+    def count_leads(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS c FROM leads").fetchone()
+        return int(row["c"])
+
+    # --- messages
+
+    def add_message(self, lead_id: str, role: str, kind: str, text: str) -> Message:
+        created_at = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO messages (lead_id, role, kind, text, created_at) VALUES (?, ?, ?, ?, ?)",
+                (lead_id, role, kind, text, created_at),
+            )
+            self._conn.commit()
+            msg_id = cur.lastrowid
+        return Message(
+            id=msg_id,
+            lead_id=lead_id,
+            role=role,
+            kind=kind,
+            text=text,
+            created_at=created_at,
+        )
+
+    def list_messages(self, lead_id: str) -> list[Message]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE lead_id = ? ORDER BY id ASC", (lead_id,)
+            ).fetchall()
+        return [self._row_to_message(r) for r in rows]
+
+    def list_unsynced_messages(self, lead_id: str) -> list[Message]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE lead_id = ? AND trello_synced = 0 ORDER BY id ASC",
+                (lead_id,),
+            ).fetchall()
+        return [self._row_to_message(r) for r in rows]
+
+    def mark_message_synced(self, message_id: int) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE messages SET trello_synced = 1 WHERE id = ?", (message_id,))
+            self._conn.commit()
+
+    def count_messages(self, lead_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM messages WHERE lead_id = ?", (lead_id,)
+            ).fetchone()
+        return int(row["c"])
+
+    def ping(self) -> bool:
+        with self._lock:
+            row = self._conn.execute("SELECT 1").fetchone()
+        return bool(row)

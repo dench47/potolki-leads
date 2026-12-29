@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from app.domain.models import Lead, Message
+from app.security import detect_injection
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_SPACES_RE = re.compile(r"\s+")
+
+
+def sanitize_bot_reply(value: object) -> str | None:
+    """Keep LLM replies short and plain. Drop replies that look like injected instructions."""
+    if value is None:
+        return None
+    s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
+    s = _URL_RE.sub("", s)
+    s = _SPACES_RE.sub(" ", s).strip()
+    if not s or detect_injection(s):
+        return None
+    return s[:400]
+
+
+@dataclass
+class Extraction:
+    object_type: str | None = None
+    area_m2: float | None = None
+    deadline: str | None = None
+    phone: str | None = None
+    reply: str | None = None
+
+
+class ExtractionError(Exception):
+    pass
+
+
+class Extractor:
+    async def extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:  # pragma: no cover
+        raise NotImplementedError
