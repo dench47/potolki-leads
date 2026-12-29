@@ -10,7 +10,7 @@ import uvicorn
 from aiogram import Bot, Dispatcher
 
 from app.api import create_api_app
-from app.bot.handlers import create_router
+from app.bot.handlers import create_group_log_router, create_router
 from app.bot.voice import FasterWhisperTranscriber
 from app.config import Settings, get_settings
 from app.llm.client import DeepSeekExtractor
@@ -63,6 +63,7 @@ async def run(settings: Settings) -> int:
 
     dispatcher = Dispatcher()
     dispatcher.include_router(create_router(engine, transcriber, settings))
+    dispatcher.include_router(create_group_log_router())
 
     api_app = create_api_app(engine, store, settings)
     uvicorn_config = uvicorn.Config(

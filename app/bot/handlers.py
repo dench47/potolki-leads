@@ -8,7 +8,7 @@ from pathlib import Path
 from aiogram import F, Router
 from aiogram.enums import ChatAction
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message
+from aiogram.types import ChatMemberUpdated, Message
 
 from app.bot.voice import Transcriber
 from app.config import Settings
@@ -127,3 +127,29 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
         await safe_answer(message, "Я понимаю текст и голосовые сообщения. Напишите, пожалуйста, текстом.")
 
     return router
+
+
+def create_group_log_router() -> Router:
+    """Logs group chat ids so the manager group id can be found in journalctl."""
+    group_router = Router(name="group_log")
+
+    @group_router.my_chat_member()
+    async def on_my_chat_member(event: ChatMemberUpdated) -> None:
+        logger.info(
+            "Bot membership changed: chat_id=%s type=%s title=%s status=%s",
+            event.chat.id,
+            event.chat.type,
+            event.chat.title,
+            event.new_chat_member.status,
+        )
+
+    @group_router.message(F.chat.type.in_({"group", "supergroup"}))
+    async def on_group_message(message: Message) -> None:
+        logger.info(
+            "Group message seen: chat_id=%s title=%s text=%s",
+            message.chat.id,
+            message.chat.title,
+            (message.text or "")[:60],
+        )
+
+    return group_router
