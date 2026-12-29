@@ -1,0 +1,19 @@
+# HTTPS-фронт для сайта заявок на отдельном порту 8443.
+# Используется, когда порты 80/443 уже заняты другим прокси на сервере.
+# Сертификат Let's Encrypt выпускается через DNS-01 (зона в Cloudflare).
+# Нужен файл /opt/potolki-leads/.caddy.env с переменными:
+#   POTOLKI_DOMAIN=potolki.example.ru
+#   CF_API_TOKEN=...   (токен Cloudflare с правом DNS:Edit на зону)
+# Бинарник Caddy должен быть собран с модулем github.com/caddy-dns/cloudflare.
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://{$POTOLKI_DOMAIN}:8443 {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8090
+}

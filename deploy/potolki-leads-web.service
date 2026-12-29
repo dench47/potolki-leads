@@ -1,0 +1,26 @@
+[Unit]
+Description=Potolki Leads HTTPS front (Caddy on :8443, Cloudflare DNS-01)
+Documentation=https://github.com/dench47/potolki-leads
+After=network-online.target potolki-leads.service
+Wants=network-online.target potolki-leads.service
+
+[Service]
+Type=simple
+User=potolki
+Group=potolki
+WorkingDirectory=/opt/potolki-leads
+EnvironmentFile=/opt/potolki-leads/.caddy.env
+Environment=HOME=/opt/potolki-leads
+Environment=XDG_DATA_HOME=/opt/potolki-leads/data/caddy
+Environment=XDG_CONFIG_HOME=/opt/potolki-leads/data/caddy-config
+ExecStart=/opt/potolki-leads/bin/caddy run --config /opt/potolki-leads/deploy/Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/potolki-leads/data
+
+[Install]
+WantedBy=multi-user.target
