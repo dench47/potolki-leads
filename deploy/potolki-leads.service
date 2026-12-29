@@ -1,0 +1,29 @@
+[Unit]
+Description=Potolki Leads (Telegram bot, website form, Trello cards)
+Documentation=https://github.com/dench47/potolki-leads
+After=network-online.target
+Wants=network-online.target
+OnFailure=potolki-leads-failure@%n.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+User=potolki
+Group=potolki
+WorkingDirectory=/opt/potolki-leads
+EnvironmentFile=/opt/potolki-leads/.env
+ExecStart=/opt/potolki-leads/.venv/bin/python -m app.main
+ExecStopPost=/opt/potolki-leads/.venv/bin/python /opt/potolki-leads/scripts/notify_failure.py --unit %n --result ${SERVICE_RESULT:-unknown}
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/potolki-leads/data /opt/potolki-leads/models
+
+[Install]
+WantedBy=multi-user.target

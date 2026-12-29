@@ -1,0 +1,12 @@
+[Unit]
+Description=Notify manager about failed %i service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=potolki
+Group=potolki
+WorkingDirectory=/opt/potolki-leads
+EnvironmentFile=/opt/potolki-leads/.env
+ExecStart=/opt/potolki-leads/.venv/bin/python /opt/potolki-leads/scripts/notify_failure.py --unit %i --always --result failed
