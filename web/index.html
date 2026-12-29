@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Студия натяжных потолков - заявка</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    background: linear-gradient(135deg, #eef4f8 0%, #e6eef5 100%);
+    color: #1c2733;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+  }
+  .card {
+    background: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(20, 50, 80, 0.12);
+    max-width: 480px;
+    width: 100%;
+    padding: 32px 28px;
+  }
+  .badge { display: inline-block; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #2b7a9e; background: #e8f4fa; padding: 5px 10px; border-radius: 999px; margin-bottom: 12px; }
+  h1 { font-size: 24px; margin: 0 0 8px; line-height: 1.25; }
+  .lead { color: #5b6b7b; font-size: 15px; margin: 0 0 22px; line-height: 1.45; }
+  label { display: block; font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+  input, select {
+    width: 100%;
+    padding: 11px 12px;
+    border: 1px solid #cfd9e2;
+    border-radius: 10px;
+    font-size: 15px;
+    color: #1c2733;
+    background: #fff;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  input:focus, select:focus { border-color: #2b7a9e; box-shadow: 0 0 0 3px rgba(43, 122, 158, 0.15); }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  button {
+    margin-top: 22px;
+    width: 100%;
+    padding: 13px 16px;
+    border: 0;
+    border-radius: 10px;
+    background: #2b7a9e;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  button:hover { background: #236685; }
+  button:disabled { background: #9db7c6; cursor: default; }
+  .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  .message { margin-top: 16px; font-size: 15px; line-height: 1.45; }
+  .message.error { color: #b3261e; }
+  .success { text-align: center; padding: 16px 0 8px; }
+  .success h2 { font-size: 22px; margin: 0 0 8px; }
+  .success p { color: #5b6b7b; margin: 0; line-height: 1.5; }
+  .hidden { display: none; }
+  .note { font-size: 12px; color: #7d8b99; margin-top: 14px; text-align: center; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div id="formBlock">
+      <span class="badge">Натяжные потолки</span>
+      <h1>Оставьте заявку</h1>
+      <p class="lead">Ответьте на несколько вопросов, и менеджер свяжется с вами, чтобы рассчитать стоимость и договориться о замере.</p>
+      <form id="leadForm" novalidate>
+        <div class="row">
+          <div>
+            <label for="name">Ваше имя</label>
+            <input id="name" name="name" type="text" maxlength="80" placeholder="Иван" autocomplete="name" required>
+          </div>
+          <div>
+            <label for="phone">Телефон</label>
+            <input id="phone" name="phone" type="tel" maxlength="30" placeholder="+7 911 123-45-67" autocomplete="tel" required>
+          </div>
+        </div>
+        <label for="object_type">Что за объект</label>
+        <select id="object_type" name="object_type" required>
+          <option value="квартира">Квартира</option>
+          <option value="дом">Дом</option>
+          <option value="офис">Офис</option>
+          <option value="коммерческое">Коммерческое помещение</option>
+          <option value="другое">Другое</option>
+        </select>
+        <div class="row">
+          <div>
+            <label for="area_m2">Площадь, м²</label>
+            <input id="area_m2" name="area_m2" type="number" min="1" max="5000" step="0.1" placeholder="45" required>
+          </div>
+          <div>
+            <label for="deadline">Срок</label>
+            <input id="deadline" name="deadline" type="text" maxlength="60" placeholder="в течение месяца" required>
+          </div>
+        </div>
+        <div class="hp" aria-hidden="true">
+          <label for="website">Website</label>
+          <input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+        </div>
+        <button id="submitBtn" type="submit">Отправить заявку</button>
+        <div id="formMessage" class="message error" role="alert"></div>
+      </form>
+      <p class="note">Данные используются только для обработки заявки.</p>
+    </div>
+    <div id="successBlock" class="success hidden">
+      <h2>Спасибо, заявка принята!</h2>
+      <p>Менеджер свяжется с вами в ближайшее время.</p>
+    </div>
+  </main>
+<script>
+(function () {
+  var form = document.getElementById("leadForm");
+  var button = document.getElementById("submitBtn");
+  var message = document.getElementById("formMessage");
+  var formBlock = document.getElementById("formBlock");
+  var successBlock = document.getElementById("successBlock");
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    message.textContent = "";
+    var payload = {
+      name: document.getElementById("name").value.trim(),
+      phone: document.getElementById("phone").value.trim(),
+      object_type: document.getElementById("object_type").value,
+      area_m2: document.getElementById("area_m2").value.trim(),
+      deadline: document.getElementById("deadline").value.trim(),
+      website: document.getElementById("website").value
+    };
+    if (!payload.name || !payload.phone || !payload.area_m2 || !payload.deadline) {
+      message.textContent = "Заполните, пожалуйста, все поля.";
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Отправляем...";
+    fetch("/api/leads", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    })
+      .then(function (response) {
+        return response.json().then(function (data) { return {status: response.status, data: data}; });
+      })
+      .then(function (result) {
+        if (result.status === 200 && result.data && result.data.ok) {
+          formBlock.classList.add("hidden");
+          successBlock.classList.remove("hidden");
+          return;
+        }
+        var error = (result.data && result.data.error) || "Не удалось отправить заявку. Попробуйте ещё раз.";
+        message.textContent = error;
+        button.disabled = false;
+        button.textContent = "Отправить заявку";
+      })
+      .catch(function () {
+        message.textContent = "Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.";
+        button.disabled = false;
+        button.textContent = "Отправить заявку";
+      });
+  });
+})();
+</script>
+</body>
+</html>
