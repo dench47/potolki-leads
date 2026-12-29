@@ -110,6 +110,8 @@ class DialogueEngine:
         clean_text = clean_text[:4000]
 
         is_first_message = self.store.count_messages(lead.id) == 0
+        missing_before = lead.missing_fields()
+        expected_before = missing_before[0] if missing_before else None
         self.store.add_message(lead.id, "client", kind, clean_text)
         if detect_injection(clean_text):
             logger.warning("Possible prompt injection in lead %s", lead.id)
@@ -117,8 +119,15 @@ class DialogueEngine:
                 self.store.update_lead(lead.id, injection_flag=True)
                 lead.injection_flag = True
 
+        voice_prefix = ""
+        if kind == "voice":
+            heard = " ".join(clean_text.split())
+            if len(heard) > 300:
+                heard = heard[:300].rstrip()
+            voice_prefix = f"Я услышал: «{heard}».\n"
+
         if lead.status == STATUS_COMPLETED:
-            reply = "Спасибо, передал ваше сообщение менеджеру."
+            reply = voice_prefix + "Спасибо, передал ваше сообщение менеджеру."
             self.store.add_message(lead.id, "bot", "text", reply)
             await self._kick_side_effects(lead.id)
             return reply
@@ -129,18 +138,31 @@ class DialogueEngine:
 
         if lead.is_complete():
             if self.store.try_mark_completed(lead.id):
-                reply = format_confirmation(lead)
+                reply = voice_prefix + format_confirmation(lead)
                 self.store.add_message(lead.id, "bot", "text", reply)
                 await self._kick_side_effects(lead.id)
                 return reply
             # Another concurrent update completed this lead first.
             return format_confirmation(lead)
 
+        if kind == "voice" and expected_before == "phone" and lead.phone is None:
+            reply = (
+                "Не расслышал номер телефона. Продиктуйте, пожалуйста, "
+                "ещё раз медленнее или напишите цифрами."
+            )
+            if is_first_message:
+                reply = f"{GREETING} {reply}"
+            reply = (voice_prefix + reply)[:900]
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return reply
+
         question = next_question(lead)
         base = sanitize_bot_reply(extraction.reply) or ""
         reply = f"{base} {question}".strip() if base else question
         if is_first_message:
             reply = f"{GREETING} {reply}"
+        if kind == "voice":
+            reply = voice_prefix + reply
         reply = reply[:900]
         self.store.add_message(lead.id, "bot", "text", reply)
         return reply
