@@ -33,7 +33,7 @@ def test_card_title_and_description() -> None:
     assert format_card_title(lead) == "Заявка: Иван, квартира, 45 м²"
     desc = format_card_description(lead)
     assert "Источник: Telegram" in desc
-    assert "Имя клиента: Иван" in desc
+    assert "Заказчик: Иван" in desc
     assert "Telegram: @ivan" in desc
     assert "Telegram ID" not in desc
     assert "Телефон: +7 911 403-50-75" in desc
@@ -49,7 +49,7 @@ def test_description_and_notification_add_injection_note() -> None:
     assert "Пометка: в переписке была попытка сбить бота" in format_card_description(lead)
     notification = format_manager_notification(lead, "https://trello.com/c/x")
     assert "Новая заявка: Telegram" in notification
-    assert "Имя клиента: Иван" in notification
+    assert "Заказчик: Иван" in notification
     assert "Telegram: @ivan" in notification
     assert "Телефон: +7 911 403-50-75" in notification
     assert "Карточка Trello: https://trello.com/c/x" in notification

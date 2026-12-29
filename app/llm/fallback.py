@@ -5,8 +5,9 @@ import re
 from app.domain.models import Lead
 from app.domain.validation import (
     normalize_area,
+    normalize_contact_name,
+    normalize_customer_name,
     normalize_deadline,
-    normalize_name,
     normalize_object,
     normalize_phone,
 )
@@ -20,14 +21,34 @@ _AREA_UNIT_RE = re.compile(r"(кв|м2|м²|квадрат|метр|\bм\b)", re
 _GREETING_RE = re.compile(
     r"^(привет|здравствуй\w*|добр\w+\s+(день|вечер|утро)|hello|hi)\b", re.IGNORECASE
 )
-_NAME_PATTERNS = (
+_ORG_IN_TEXT_RE = re.compile(
+    r"(?:ООО|ИП|АО|ЗАО|ОАО|ПАО)\s+[«\"']?[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\s«»\"'&-]{1,60}",
+    re.IGNORECASE,
+)
+_CUSTOMER_PATTERNS = (
     re.compile(
-        r"(?:меня\s+зовут|звут|зовут|мо[её]\s+имя|имя)\s*[:\-]?\s*"
-        r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*(?:\s+[A-Za-zА-Яа-яЁё\-]+){0,2})",
+        r"(?:меня\s+зовут|его\s+зовут|е[её]\s+зовут|зовут|мо[её]\s+имя|фио|заказчик)\s*[:\-]?\s*"
+        r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*(?:\s+[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*){0,2})",
+        re.IGNORECASE,
+    ),
+)
+_CONTACT_PATTERNS = (
+    re.compile(
+        r"(?:обращаться|зовите|называйте|можно(?:\s+ко\s+мне)?)\s+"
+        r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*(?:\s+[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*){0,2})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:контактное\s+лицо|контакт)\s*[:\-]?\s*"
+        r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*(?:\s+[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*){0,2})",
         re.IGNORECASE,
     ),
 )
 _NOT_NAME_RE = re.compile(r"(не знаю|не помню|позже|потом|телефон|номер|какая|какой|сколько)", re.IGNORECASE)
+_NOT_CONTACT_RE = re.compile(
+    r"\b(это|для|её|ее|его|зовут|телефон|номер|потолок|нужен|нужна|квартира|дом|офис|себя|себе|мне)\b",
+    re.IGNORECASE,
+)
 
 
 def extract_phone_from_text(text: str) -> str | None:
@@ -48,23 +69,71 @@ def strip_phone_candidates(text: str) -> str:
     return _PHONE_CANDIDATE_RE.sub(_replace, text)
 
 
-def _extract_name(source: str, text_without_phone: str, expected: str | None) -> str | None:
-    for pattern in _NAME_PATTERNS:
+def _extract_names(
+    source: str, text_without_phone: str, expected: str | None
+) -> tuple[str | None, str | None]:
+    customer: str | None = None
+    contact: str | None = None
+
+    org_match = _ORG_IN_TEXT_RE.search(source)
+    if org_match:
+        customer = normalize_customer_name(org_match.group(0))
+
+    if customer is None:
+        for pattern in _CUSTOMER_PATTERNS:
+            for match in pattern.finditer(source):
+                candidate = normalize_customer_name(match.group(1))
+                if candidate:
+                    customer = candidate
+                    break
+            if customer:
+                break
+
+    for pattern in _CONTACT_PATTERNS:
         for match in pattern.finditer(source):
-            candidate = normalize_name(match.group(1))
-            if candidate and not _NOT_NAME_RE.search(candidate):
-                return candidate
-    if expected in ("name", "phone"):
+            candidate = normalize_contact_name(match.group(1))
+            if (
+                candidate
+                and not _NOT_NAME_RE.search(candidate)
+                and not _NOT_CONTACT_RE.search(candidate)
+            ):
+                contact = candidate
+                break
+        if contact:
+            break
+
+    if expected in ("name", "phone") and (customer is None or contact is None):
         candidate_source = text_without_phone.strip(" ,;:-")
-        if not candidate_source or "?" in candidate_source or re.search(r"\d", candidate_source):
-            return None
-        candidate = normalize_name(candidate_source)
-        if not candidate or _NOT_NAME_RE.search(candidate):
-            return None
-        words = candidate.split()
-        if 1 <= len(words) <= 3:
-            return candidate
-    return None
+        if (
+            candidate_source
+            and "?" not in candidate_source
+            and not _GREETING_RE.search(candidate_source)
+            and "для себя" not in candidate_source.lower()
+            and "себе" not in candidate_source.lower().split()
+        ):
+            if not re.search(r"\d", candidate_source):
+                parts = [p.strip(" .;:-") for p in re.split(r"[,;]", candidate_source) if p.strip(" .;:-")]
+                for part in parts:
+                    if customer is None:
+                        cand = normalize_customer_name(part)
+                        if cand and not _NOT_NAME_RE.search(cand):
+                            customer = cand
+                            continue
+                    if contact is None:
+                        cand = normalize_contact_name(part)
+                        if (
+                            cand
+                            and not _NOT_NAME_RE.search(cand)
+                            and not _NOT_CONTACT_RE.search(cand)
+                        ):
+                            contact = cand
+                    if customer and contact:
+                        break
+                if customer is None and contact is None:
+                    cand = normalize_customer_name(candidate_source)
+                    if cand and not _NOT_NAME_RE.search(cand):
+                        customer = cand
+    return customer, contact
 
 
 def rule_extract(lead: Lead, text: str) -> Extraction:
@@ -115,9 +184,11 @@ def rule_extract(lead: Lead, text: str) -> Extraction:
         if cleaned and "?" not in cleaned and re.search(r"[A-Za-zА-Яа-яЁё0-9]", cleaned):
             result.deadline = cleaned
 
-    if lead.name is None:
-        name = _extract_name(source, text_without_phone, expected)
-        if name:
-            result.name = name
+    if lead.name is None or lead.contact_name is None:
+        customer, contact = _extract_names(source, text_without_phone, expected)
+        if customer and result.name is None:
+            result.name = customer
+        if contact and result.contact_name is None:
+            result.contact_name = contact
 
     return result

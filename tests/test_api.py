@@ -50,19 +50,19 @@ def test_site_api_creates_lead_card_and_notification(
     card = trello.cards[0]
     assert card["name"] == "Заявка: Анна, квартира, 32 м²"
     assert "Источник: Сайт" in card["desc"]
-    assert "Имя клиента: Анна" in card["desc"]
+    assert "Заказчик: Анна" in card["desc"]
     assert "Telegram:" not in card["desc"]
 
     assert len(notifier.messages) == 1
     note = notifier.messages[0]["text"]
     assert "Новая заявка: Сайт" in note
-    assert "Имя клиента: Анна" in note
+    assert "Заказчик: Анна" in note
     assert "Телефон: +7 911 403-50-75" in note
     assert "https://trello.com/c/card1" in note
 
     comments = [text for _card_id, text in trello.comments]
     assert len(comments) == 1
-    assert comments[0].startswith("Заявка с сайта\nИмя: Анна")
+    assert comments[0].startswith("Заявка с сайта\nЗаказчик: Анна")
     assert "Телефон: +7 911 403-50-75" in comments[0]
     assert "Метраж: 32 м²" in comments[0]
 

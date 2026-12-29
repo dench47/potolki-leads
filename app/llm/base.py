@@ -29,6 +29,7 @@ class Extraction:
     area_m2: float | None = None
     deadline: str | None = None
     name: str | None = None
+    contact_name: str | None = None
     phone: str | None = None
     reply: str | None = None
 

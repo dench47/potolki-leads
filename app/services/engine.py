@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from app.domain.models import (
@@ -15,9 +16,10 @@ from app.domain.models import (
 )
 from app.domain.validation import (
     normalize_area,
+    normalize_contact_name,
+    normalize_customer_name,
     normalize_deadline,
     normalize_event_id,
-    normalize_name,
     normalize_object,
     normalize_phone,
     normalize_username,
@@ -195,6 +197,12 @@ class DialogueEngine:
         question = next_question(lead)
         if expected_before == "deadline" and lead.deadline is None:
             question = "Уточните, пожалуйста, срок: например, до 25 января, в течение месяца или срочно."
+        if (
+            expected_before == "name"
+            and lead.name is None
+            and re.search(r"(для себя|себе|мне|это для меня)", clean_text, re.IGNORECASE)
+        ):
+            question = "Хорошо! Тогда напишите, пожалуйста, ваше имя или ФИО и телефон для связи."
         base = sanitize_bot_reply(extraction.reply) or ""
         if base:
             violations = check_bot_reply(base)
@@ -234,14 +242,14 @@ class DialogueEngine:
                     self.store.audit(existing.id, "duplicate_ignored", "system", f"site:{norm_event_id}")
                     return existing
 
-        norm_name = normalize_name(name)
+        norm_name = normalize_customer_name(name)
         norm_phone = normalize_phone(phone)
         norm_object = strict_object(object_type)
         norm_area = normalize_area(area_m2)
         norm_deadline = normalize_deadline(deadline)
         errors: list[str] = []
         if not norm_name:
-            errors.append("Укажите имя")
+            errors.append("Укажите имя, ФИО или организацию")
         if not norm_phone:
             errors.append("Укажите корректный телефон")
         if not norm_object:
@@ -265,6 +273,7 @@ class DialogueEngine:
                 raise LeadValidationError("Повторная заявка уже обработана")
         self.store.audit(lead.id, "lead_created", "site", f"event={norm_event_id or 'none'}")
 
+        lead.contact_name = norm_name
         lead.object_type = norm_object
         lead.area_m2 = norm_area
         lead.deadline = norm_deadline
@@ -272,6 +281,7 @@ class DialogueEngine:
         self.store.update_lead(
             lead.id,
             name=lead.name,
+            contact_name=lead.contact_name,
             object_type=lead.object_type,
             area_m2=lead.area_m2,
             deadline=lead.deadline,
@@ -279,7 +289,7 @@ class DialogueEngine:
         )
         form_text = (
             "Заявка с сайта\n"
-            f"Имя: {lead.name}\n"
+            f"Заказчик: {lead.name}\n"
             f"Телефон: {lead.phone}\n"
             f"Объект: {lead.object_type}\n"
             f"Метраж: {lead.area_m2:g} м²\n"
@@ -550,10 +560,15 @@ class DialogueEngine:
                 lead.deadline = deadline
                 updates["deadline"] = deadline
         if extraction.name:
-            name = normalize_name(extraction.name)
+            name = normalize_customer_name(extraction.name)
             if name and name != lead.name:
                 lead.name = name
                 updates["name"] = name
+        if extraction.contact_name:
+            contact_name = normalize_contact_name(extraction.contact_name)
+            if contact_name and contact_name != lead.contact_name:
+                lead.contact_name = contact_name
+                updates["contact_name"] = contact_name
         if extraction.phone:
             phone = normalize_phone(extraction.phone)
             if phone and phone != lead.phone:

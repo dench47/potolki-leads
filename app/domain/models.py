@@ -24,7 +24,8 @@ class Lead:
     status: str = STATUS_IN_PROGRESS
     telegram_user_id: int | None = None
     telegram_username: str | None = None
-    name: str | None = None
+    name: str | None = None  # заказчик: имя, ФИО или организация
+    contact_name: str | None = None  # контактное лицо: как обращаться / кто на связи
     object_type: str | None = None
     area_m2: float | None = None
     deadline: str | None = None

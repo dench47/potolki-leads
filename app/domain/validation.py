@@ -127,6 +127,61 @@ def normalize_deadline(value: object) -> str | None:
     return s
 
 
+_ORG_PREFIX_RE = re.compile(r"^(ООО|ИП|АО|ЗАО|ОАО|ПАО|НКО|ТСЖ|ЖСК|УК)\b", re.IGNORECASE)
+_ROLE_WORDS = {
+    "дядя", "дяди", "дяде", "дядю", "дядей", "дядюшка",
+    "тётя", "тёти", "тёте", "тётю", "тётей", "тетя", "тети", "тете", "тетю",
+    "жена", "жены", "жене", "жену", "женой",
+    "муж", "мужа", "мужу", "мужем",
+    "мама", "мамы", "маме", "маму", "мамой", "мать", "матери",
+    "папа", "папы", "папе", "папу", "папой", "отец", "отца", "отцу", "отцом",
+    "сын", "сына", "сыну", "сыном", "дочь", "дочери", "дочку",
+    "брат", "брата", "брату", "братом", "сестра", "сестры", "сестре", "сестру", "сестрой",
+    "секретарь", "секретаря", "секретарю", "секретарша", "секретарши", "секретарше", "секретаршу",
+    "друг", "друга", "другу", "другом", "подруга", "подруги", "подруге", "подругу",
+    "знакомый", "знакомая", "знакомого", "клиент", "гость", "аноним", "тест", "тестовый",
+    "хз", "чупакабра", "не знаю", "не скажу", "нет", "да", "имя", "фио",
+}
+_CUSTOMER_ALLOWED_RE = re.compile(r"[^0-9A-Za-zА-Яа-яЁё\s\-'\"«»№&]")
+
+
+def normalize_customer_name(value: object) -> str | None:
+    """Заказчик: имя, ФИО или организация (ООО, ИП и т.д.). Роли и клички отклоняются."""
+    if value is None:
+        return None
+    s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
+    s = _URL_RE.sub(" ", s)
+    s = _MENTION_RE.sub(" ", s)
+    s = _CUSTOMER_ALLOWED_RE.sub(" ", s)
+    s = _SPACES_RE.sub(" ", s).strip(" .,;:-")
+    if not s:
+        return None
+    if len(s) > 80:
+        s = s[:80].strip()
+    org_match = _ORG_PREFIX_RE.match(s)
+    if org_match:
+        prefix = org_match.group(1).upper()
+        rest = s[org_match.end():].strip(" -\"«»'")
+        if not rest or not re.search(r"[A-Za-zА-Яа-яЁё]", rest):
+            return None
+        return f"{prefix} {rest}"[:80].strip()
+    if re.search(r"\d", s):
+        return None
+    role_candidate = re.sub(r"[^А-Яа-яЁё\s\-]", " ", s.lower().replace("ё", "е"))
+    role_words = [w.strip("-") for w in role_candidate.split() if w.strip("-")]
+    if any(word in _ROLE_WORDS or word.replace("ё", "е") in _ROLE_WORDS for word in role_words):
+        return None
+    base = normalize_name(s)
+    if not base:
+        return None
+    words = [word.strip("-").lower() for word in base.split()]
+    if any(word in _ROLE_WORDS for word in words):
+        return None
+    if base.lower() in _ROLE_WORDS:
+        return None
+    return base
+
+
 def normalize_name(value: object) -> str | None:
     if value is None:
         return None
@@ -160,6 +215,11 @@ def normalize_username(value: object) -> str | None:
         return None
     s = str(value).strip().lstrip("@")
     return s if USERNAME_RE.fullmatch(s) else None
+
+
+def normalize_contact_name(value: object) -> str | None:
+    """Контактное лицо: обращение или роль (дядя Петя, жена, секретарь, Ирина)."""
+    return normalize_name(value)
 
 
 def normalize_event_id(value: object) -> str | None:

@@ -9,8 +9,9 @@ from app.config import Settings
 from app.domain.models import Lead, Message
 from app.domain.validation import (
     normalize_area,
+    normalize_contact_name,
+    normalize_customer_name,
     normalize_deadline,
-    normalize_name,
     normalize_phone,
     strict_object,
 )
@@ -35,7 +36,8 @@ def parse_llm_content(content: object) -> Extraction:
         object_type=strict_object(data.get("object_type")),
         area_m2=normalize_area(data.get("area_m2")),
         deadline=normalize_deadline(data.get("deadline")),
-        name=normalize_name(data.get("name")),
+        name=normalize_customer_name(data.get("name")),
+        contact_name=normalize_contact_name(data.get("contact_name")),
         phone=normalize_phone(data.get("phone")),
         reply=sanitize_bot_reply(data.get("reply")),
     )

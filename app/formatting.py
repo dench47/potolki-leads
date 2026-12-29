@@ -28,6 +28,8 @@ def format_created_at(iso: str | None) -> str:
 
 
 def contact_display(lead: Lead) -> str:
+    if lead.contact_name:
+        return lead.contact_name
     if lead.name:
         return lead.name
     if lead.telegram_username:
@@ -35,6 +37,15 @@ def contact_display(lead: Lead) -> str:
     if lead.phone:
         return lead.phone
     return "без имени"
+
+
+def _contact_lines(lead: Lead) -> list[str]:
+    lines: list[str] = []
+    if lead.name:
+        lines.append(f"Заказчик: {lead.name}")
+    if lead.contact_name and (not lead.name or lead.contact_name.lower() != lead.name.lower()):
+        lines.append(f"Контакт: {lead.contact_name}")
+    return lines
 
 
 def format_card_title(lead: Lead) -> str:
@@ -57,13 +68,12 @@ def format_card_title(lead: Lead) -> str:
 
 def format_card_description(lead: Lead) -> str:
     lines = [f"Источник: {lead.source_label}"]
-    if lead.name:
-        lines.append(f"Имя клиента: {lead.name}")
+    lines.extend(_contact_lines(lead))
+    lines.append(f"Телефон: {lead.phone or 'не указан'}")
     if lead.telegram_username:
         lines.append(f"Telegram: @{lead.telegram_username}")
     lines.extend(
         [
-            f"Телефон: {lead.phone or 'не указан'}",
             f"Объект: {lead.object_type or 'не указан'}",
             f"Метраж: {format_area(lead.area_m2)}",
             f"Срок: {lead.deadline or 'не указан'}",
@@ -83,12 +93,11 @@ def format_manager_notification(
     lead: Lead, card_url: str | None, manager_name: str | None = None
 ) -> str:
     lines = [f"Новая заявка: {lead.source_label}", ""]
-    if lead.name:
-        lines.append(f"Имя клиента: {lead.name}")
-    if lead.telegram_username:
-        lines.append(f"Telegram: @{lead.telegram_username}")
+    lines.extend(_contact_lines(lead))
     if lead.phone:
         lines.append(f"Телефон: {lead.phone}")
+    if lead.telegram_username:
+        lines.append(f"Telegram: @{lead.telegram_username}")
     lines.extend(
         [
             f"Объект: {lead.object_type or 'не указан'}",
@@ -108,15 +117,23 @@ def format_manager_notification(
 
 
 def format_confirmation(lead: Lead) -> str:
-    greeting = f"Спасибо, {lead.name}!" if lead.name else "Спасибо!"
-    return (
-        f"{greeting} Заявка принята.\n"
-        f"Объект: {lead.object_type}\n"
-        f"Метраж: {format_area(lead.area_m2)}\n"
-        f"Срок: {lead.deadline}\n"
-        f"Телефон: {lead.phone}\n"
-        "Менеджер свяжется с вами в ближайшее время."
+    addr = lead.contact_name or lead.name
+    greeting = f"Спасибо, {addr}!" if addr else "Спасибо!"
+    lines = [f"{greeting} Заявка принята."]
+    if lead.name:
+        lines.append(f"Заказчик: {lead.name}")
+    if lead.contact_name and (not lead.name or lead.contact_name.lower() != lead.name.lower()):
+        lines.append(f"Контакт: {lead.contact_name}")
+    lines.extend(
+        [
+            f"Объект: {lead.object_type}",
+            f"Метраж: {format_area(lead.area_m2)}",
+            f"Срок: {lead.deadline}",
+            f"Телефон: {lead.phone}",
+            "Менеджер свяжется с вами в ближайшее время.",
+        ]
     )
+    return "\n".join(lines)
 
 
 def format_comment(message: Message) -> str:

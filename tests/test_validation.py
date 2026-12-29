@@ -4,6 +4,8 @@ import pytest
 
 from app.domain.validation import (
     normalize_area,
+    normalize_contact_name,
+    normalize_customer_name,
     normalize_deadline,
     normalize_name,
     normalize_object,
@@ -91,6 +93,20 @@ def test_normalize_name_and_username() -> None:
     assert normalize_username("@client_user") == "client_user"
     assert normalize_username("bad name") is None
     assert normalize_username("ab") is None
+
+
+def test_customer_vs_contact_name() -> None:
+    assert normalize_customer_name("Иван") == "Иван"
+    assert normalize_customer_name("Пётр Иванов") == "Пётр Иванов"
+    assert normalize_customer_name("ООО Рога и копыта") == "ООО Рога и копыта"
+    assert normalize_customer_name("ИП Иванов") == "ИП Иванов"
+    assert normalize_customer_name("дядя Петя") is None
+    assert normalize_customer_name("жена") is None
+    assert normalize_customer_name("чупакабра") is None
+    assert normalize_customer_name("Гость") is None
+    assert normalize_contact_name("дядя Петя") == "Дядя Петя"
+    assert normalize_contact_name("жена") == "Жена"
+    assert normalize_contact_name("секретарь") == "Секретарь"
 
 
 @pytest.mark.parametrize(

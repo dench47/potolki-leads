@@ -50,7 +50,7 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
     card = trello.cards[0]
     assert card["name"] == "Заявка: Иван, квартира, 45 м²"
     assert "Источник: Telegram" in card["desc"]
-    assert "Имя клиента: Иван" in card["desc"]
+    assert "Заказчик: Иван" in card["desc"]
     assert "Telegram: @client_user" in card["desc"]
     assert "Telegram ID" not in card["desc"]
     assert "Телефон: +7 911 403-50-75" in card["desc"]
@@ -61,7 +61,7 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
     assert len(notifier.messages) == 1
     note = notifier.messages[0]
     assert "Новая заявка: Telegram" in note["text"]
-    assert "Имя клиента: Иван" in note["text"]
+    assert "Заказчик: Иван" in note["text"]
     assert "Telegram: @client_user" in note["text"]
     assert "Телефон: +7 911 403-50-75" in note["text"]
     assert "Объект: квартира" in note["text"]
@@ -283,6 +283,77 @@ async def test_name_is_asked_and_profile_name_is_ignored(
     assert saved.status == STATUS_COMPLETED
     assert reply is not None and "Спасибо, Мария!" in reply
     assert "ИмяИзПрофиля" not in reply
+
+
+async def test_customer_and_contact_are_extracted_separately(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    extractor = ScriptedExtractor(
+        [
+            Extraction(
+                object_type="офис",
+                area_m2=80,
+                deadline="до 15 января",
+                name="Пётр Иванов",
+                contact_name="Дядя Петя",
+                phone="89114035075",
+                reply="Записал.",
+            )
+        ]
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(852, "u852")
+    reply = await engine.handle_client_message(
+        lead.id, "Офис 80 метров, до 15 января, заказчик Пётр Иванов, звонить дяде Пете, 89114035075"
+    )
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Пётр Иванов"
+    assert saved.contact_name == "Дядя Петя"
+    assert saved.status == STATUS_COMPLETED
+    assert reply is not None
+    assert "Спасибо, Дядя Петя!" in reply
+    assert "Заказчик: Пётр Иванов" in reply
+    assert "Контакт: Дядя Петя" in reply
+    desc = trello.cards[0]["desc"]
+    assert "Заказчик: Пётр Иванов" in desc
+    assert "Контакт: Дядя Петя" in desc
+    note = notifier.messages[0]["text"]
+    assert "Заказчик: Пётр Иванов" in note
+    assert "Контакт: Дядя Петя" in note
+
+
+async def test_fallback_org_customer_and_contact(engine: DialogueEngine, store: LeadStore) -> None:
+    lead, _ = await engine.start_new(853, "u853")
+    await engine.handle_client_message(lead.id, "Офис")
+    await engine.handle_client_message(lead.id, "80")
+    await engine.handle_client_message(lead.id, "до 15 января")
+    reply = await engine.handle_client_message(
+        lead.id, "Потолок для ООО Рога и копыта, обращаться дядя Петя, телефон 89114035075"
+    )
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "ООО Рога и копыта"
+    assert saved.contact_name == "Дядя Петя"
+    assert saved.status == STATUS_COMPLETED
+    assert reply is not None and "Заказчик: ООО Рога и копыта" in reply
+
+
+async def test_self_lead_clarification(engine: DialogueEngine, store: LeadStore) -> None:
+    lead, _ = await engine.start_new(854, "u854")
+    await engine.handle_client_message(lead.id, "Квартира")
+    await engine.handle_client_message(lead.id, "40")
+    await engine.handle_client_message(lead.id, "срочно")
+    reply = await engine.handle_client_message(lead.id, "для себя")
+    assert reply is not None
+    assert "ваше имя или ФИО" in reply
+    assert store.get_lead(lead.id).name is None  # type: ignore[union-attr]
+    reply = await engine.handle_client_message(lead.id, "Пётр Иванов, 89114035075")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Пётр Иванов"
+    assert saved.status == STATUS_COMPLETED
+    assert reply is not None and "Заказчик: Пётр Иванов" in reply
 
 
 async def test_ambiguous_deadline_asks_clarification(

@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS leads (
     telegram_user_id INTEGER,
     telegram_username TEXT,
     name TEXT,
+    contact_name TEXT,
     object_type TEXT,
     area_m2 REAL,
     deadline TEXT,
@@ -82,6 +83,7 @@ _LEAD_UPDATE_COLUMNS = {
     "status",
     "telegram_username",
     "name",
+    "contact_name",
     "object_type",
     "area_m2",
     "deadline",
@@ -99,6 +101,7 @@ _LEAD_UPDATE_COLUMNS = {
 }
 
 _LEAD_NEW_COLUMNS = {
+    "contact_name": "TEXT",
     "manager_chat_id": "TEXT",
     "manager_name": "TEXT",
     "manual_mode": "INTEGER NOT NULL DEFAULT 0",
@@ -142,6 +145,7 @@ class LeadStore:
             telegram_user_id=row["telegram_user_id"],
             telegram_username=row["telegram_username"],
             name=row["name"],
+            contact_name=row["contact_name"] if "contact_name" in keys else None,
             object_type=row["object_type"],
             area_m2=row["area_m2"],
             deadline=row["deadline"],
