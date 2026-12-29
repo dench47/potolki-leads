@@ -106,7 +106,7 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert new_lead.id != lead.id
     auto_reply = await engine.handle_client_message(new_lead.id, "Квартира")
     assert auto_reply is not None
-    assert "площад" in auto_reply.lower()
+    assert "как к вам обращаться" in auto_reply.lower()
 
     audit_actions = [entry["action"] for entry in store.list_audit(lead.id)]
     assert "manager_taken" in audit_actions

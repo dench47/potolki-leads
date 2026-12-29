@@ -44,6 +44,6 @@ async def test_guardrail_violation_drops_llm_reply(
     assert reply is not None
     assert "5000" not in reply
     assert "скидк" not in reply.lower()
-    assert "площад" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
     audit = store.list_audit(lead.id)
     assert any(entry["action"] == "guardrail_violation" for entry in audit)

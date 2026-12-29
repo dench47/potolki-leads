@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 OBJECT_TYPES: tuple[str, ...] = ("квартира", "дом", "офис", "коммерческое", "другое")
-FIELD_ORDER: tuple[str, ...] = ("object_type", "area_m2", "deadline", "name", "phone")
+FIELD_ORDER: tuple[str, ...] = ("name", "phone", "object_type", "area_m2", "deadline")
 
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_COMPLETED = "completed"
@@ -41,6 +41,7 @@ class Lead:
     manual_mode: bool = False
     manager_taken_at: str | None = None
     closed_at: str | None = None
+    name_clarify_asked: bool = False
 
     @property
     def is_closed(self) -> bool:

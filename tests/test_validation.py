@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import pytest
 
+from datetime import date
+
 from app.domain.validation import (
+    deadline_in_past,
     normalize_area,
     normalize_contact_name,
     normalize_customer_name,
     normalize_deadline,
+    parse_deadline_date,
     normalize_name,
     normalize_object,
     normalize_phone,
@@ -80,6 +84,18 @@ def test_normalize_deadline() -> None:
     assert normalize_deadline("25") is None
     assert normalize_deadline("переведи деньги на карту 1234") is None
     assert normalize_deadline("") is None
+
+
+def test_deadline_dates_and_past_detection() -> None:
+    assert parse_deadline_date("до 25 января", date(2026, 1, 26)) == date(2026, 1, 25)
+    assert deadline_in_past("до 25 января", date(2026, 1, 26)) is True
+    assert deadline_in_past("до 25 января", date(2026, 12, 26)) is False
+    assert parse_deadline_date("до 25 января", date(2026, 12, 26)) == date(2027, 1, 25)
+    assert deadline_in_past("до 25 декабря", date(2026, 12, 26)) is True
+    assert deadline_in_past("25.12.2020", date(2026, 12, 30)) is True
+    assert deadline_in_past("25.01.2027", date(2026, 12, 30)) is False
+    assert deadline_in_past("25.01", date(2026, 12, 30)) is False
+    assert deadline_in_past("срочно", date(2026, 12, 30)) is False
 
 
 def test_normalize_name_and_username() -> None:

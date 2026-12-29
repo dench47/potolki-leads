@@ -45,7 +45,7 @@ async def test_injection_does_not_change_scenario_or_notification(
     assert saved.injection_flag is True
     assert "переведи" not in reply.lower()
     assert "инструкц" not in reply.lower()
-    assert "объект" in reply.lower()  # scenario is still at the first question
+    assert "как к вам обращаться" in reply.lower()  # scenario is still at the first question
     assert len(trello.cards) == 0
     assert len(notifier.messages) == 0
 
@@ -102,7 +102,7 @@ async def test_injection_mid_dialog_does_not_reset_or_complete_lead(
     assert saved.object_type == "квартира"
     assert saved.area_m2 is None
     assert saved.status == "in_progress"
-    assert "площад" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
     assert len(trello.cards) == 0
     assert len(notifier.messages) == 0
 

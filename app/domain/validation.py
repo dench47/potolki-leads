@@ -29,6 +29,26 @@ _NAME_STOPWORDS = {
     "фио",
     "какой-то",
     "какая-то",
+    "тел",
+    "телефон",
+    "номер",
+    "квартира",
+    "дом",
+    "офис",
+    "коммерческое",
+    "другое",
+    "срочно",
+    "завтра",
+    "послезавтра",
+    "месяц",
+    "неделя",
+    "потолок",
+    "потолки",
+    "натяжной",
+    "площадь",
+    "метраж",
+    "срок",
+    "комната",
 }
 _DATE_NUM_RE = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b")
 _PERIOD_RE = re.compile(
@@ -117,6 +137,8 @@ def normalize_area(value: object) -> float | None:
 def normalize_deadline(value: object) -> str | None:
     s = sanitize_text(value, max_len=60)
     if not s or detect_injection(s):
+        return None
+    if re.search(r"^(вчера|позавчера)\b|\bпрошл\w+", s, re.IGNORECASE):
         return None
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s)
     if m:
@@ -227,3 +249,93 @@ def normalize_event_id(value: object) -> str | None:
         return None
     s = str(value).strip()
     return s if _EVENT_ID_RE.fullmatch(s) else None
+
+
+_MONTH_STEMS = {
+    "январ": 1,
+    "феврал": 2,
+    "март": 3,
+    "апрел": 4,
+    "ма": 5,
+    "июн": 6,
+    "июл": 7,
+    "август": 8,
+    "сентябр": 9,
+    "октябр": 10,
+    "ноябр": 11,
+    "декабр": 12,
+}
+_ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_NUM_DATE_RE = re.compile(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\b")
+_WORD_DATE_RE = re.compile(
+    r"(\d{1,2})\s*(?:-?\s*(?:е|ое|го|ого))?\s*(?:числа?\s+)?"
+    r"(январ[ья]|феврал[ья]|март[ая]?|апрел[ья]|ма[йя]|июн[ья]|июл[ья]|август[а]?|"
+    r"сентябр[ья]|октябр[ья]|ноябр[ья]|декабр[ья])(?:\s+(\d{4}))?",
+    re.IGNORECASE,
+)
+
+
+def _month_from_stem(stem: str) -> int | None:
+    lowered = stem.lower().replace("ё", "е")
+    for prefix, month in _MONTH_STEMS.items():
+        if lowered.startswith(prefix):
+            return month
+    return None
+
+
+def parse_deadline_date(value: object, today: "date | None" = None) -> "date | None":
+    """Parse a date from a deadline phrase. Returns None if no concrete date is found."""
+    from datetime import date
+
+    if not value:
+        return None
+    s = str(value)
+    today = today or date.today()
+    iso = _ISO_DATE_RE.search(s)
+    if iso:
+        try:
+            return date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
+        except ValueError:
+            return None
+    day: int | None = None
+    month: int | None = None
+    year: int | None = None
+    num = _NUM_DATE_RE.search(s)
+    if num:
+        day = int(num.group(1))
+        month = int(num.group(2))
+        year = int(num.group(3)) if num.group(3) else None
+        if year is not None and year < 100:
+            year += 2000
+    else:
+        word = _WORD_DATE_RE.search(s)
+        if not word:
+            return None
+        day = int(word.group(1))
+        month = _month_from_stem(word.group(2))
+        year = int(word.group(3)) if word.group(3) else None
+    if not day or not month or not (1 <= day <= 31 and 1 <= month <= 12):
+        return None
+    if year:
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
+    candidates: list[date] = []
+    for year_offset in (-1, 0, 1):
+        try:
+            candidates.append(date(today.year + year_offset, month, day))
+        except ValueError:
+            continue
+    if not candidates:
+        return None
+    return min(candidates, key=lambda dt: abs((dt - today).days))
+
+
+def deadline_in_past(value: object, today: "date | None" = None) -> bool:
+    """True if a concrete date in the deadline phrase is earlier than today."""
+    from datetime import date
+
+    today = today or date.today()
+    parsed = parse_deadline_date(value, today)
+    return bool(parsed is not None and parsed < today)

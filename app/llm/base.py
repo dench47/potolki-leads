@@ -17,6 +17,8 @@ def sanitize_bot_reply(value: object) -> str | None:
         return None
     s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
     s = _URL_RE.sub("", s)
+    # Long dashes are a tell-tale sign of AI text; use a plain hyphen.
+    s = s.replace("—", "-").replace("–", "-")
     s = _SPACES_RE.sub(" ", s).strip()
     if not s or detect_injection(s):
         return None

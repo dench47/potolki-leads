@@ -15,6 +15,7 @@ from app.domain.models import (
     utc_now_iso,
 )
 from app.domain.validation import (
+    deadline_in_past,
     normalize_area,
     normalize_contact_name,
     normalize_customer_name,
@@ -25,6 +26,7 @@ from app.domain.validation import (
     normalize_username,
     strict_object,
 )
+from app.llm.fallback import strip_phone_candidates
 from app.formatting import (
     format_comment,
     format_confirmation,
@@ -166,7 +168,80 @@ class DialogueEngine:
 
         history = self.store.list_messages(lead.id)
         extraction = await self._extract(lead, history[:-1], clean_text)
+        deadline_candidate = (
+            normalize_deadline(extraction.deadline) if extraction.deadline else None
+        )
+        past_deadline = bool(deadline_candidate and deadline_in_past(deadline_candidate))
         self._apply_extraction(lead, extraction)
+
+        # If the client gave a nickname or role instead of a real customer name,
+        # clarify once with mild humor; accept it as contact_name meanwhile.
+        if expected_before == "name" and lead.name is None:
+            candidate = extraction.contact_name or lead.contact_name
+            if not candidate and not detect_injection(clean_text) and not (
+                extraction.object_type or extraction.area_m2 is not None or extraction.deadline
+            ):
+                raw = strip_phone_candidates(clean_text).strip(" ,.;:-")
+                lower_raw = raw.lower()
+                if (
+                    raw
+                    and len(raw) <= 40
+                    and "?" not in raw
+                    and "для себя" not in lower_raw
+                    and "себе" not in lower_raw.split()
+                    and not re.search(r"\d", raw)
+                    and lower_raw not in {
+                        "квартира",
+                        "дом",
+                        "офис",
+                        "коммерческое",
+                        "другое",
+                        "срочно",
+                        "завтра",
+                        "телефон",
+                    }
+                ):
+                    loose = normalize_contact_name(raw)
+                    if loose:
+                        candidate = loose
+            if candidate:
+                if not lead.name_clarify_asked:
+                    self.store.update_lead(
+                        lead.id, name_clarify_asked=True, contact_name=candidate
+                    )
+                    lead.name_clarify_asked = True
+                    lead.contact_name = candidate
+                    self.store.audit(
+                        lead.id, "name_clarify", "system", f"nickname={candidate}"
+                    )
+                    lowered_candidate = candidate.lower()
+                    role_stems = (
+                        "дяд", "тёт", "тет", "мам", "пап", "жен", "муж", "сын", "доч",
+                        "брат", "сестр", "секретар",
+                    )
+                    if any(lowered_candidate.startswith(stem) for stem in role_stems):
+                        reply = (
+                            f"Хорошо, контактное лицо записал: {candidate}. "
+                            "А на кого оформить заявку: имя, ФИО или название организации?"
+                        )
+                    else:
+                        reply = (
+                            f"{candidate} - интересный вариант :), но для заявки нужно "
+                            "настоящее имя, ФИО или название организации. Как записать заказчика?"
+                        )
+                    if lead.phone is None:
+                        reply += " И телефон для связи, пожалуйста."
+                    if is_first_message:
+                        reply = f"{GREETING} {reply}"
+                    reply = reply[:900]
+                    self.store.add_message(lead.id, "bot", "text", reply)
+                    return reply
+                # Client insisted on the nickname after one clarification: accept it.
+                accepted = normalize_contact_name(candidate)
+                if accepted:
+                    self.store.update_lead(lead.id, name=accepted)
+                    lead.name = accepted
+                    self.store.audit(lead.id, "name_clarify_accepted", "system", accepted)
 
         if lead.is_complete():
             if self.store.try_mark_completed(lead.id):
@@ -196,7 +271,13 @@ class DialogueEngine:
 
         question = next_question(lead)
         if expected_before == "deadline" and lead.deadline is None:
-            question = "Уточните, пожалуйста, срок: например, до 25 января, в течение месяца или срочно."
+            if past_deadline:
+                question = (
+                    "Эта дата уже прошла. Уточните, пожалуйста, будущий срок: "
+                    "например, до 25 января следующего года или в течение месяца."
+                )
+            else:
+                question = "Уточните, пожалуйста, срок: например, до 25 января, в течение месяца или срочно."
         if (
             expected_before == "name"
             and lead.name is None
@@ -258,6 +339,8 @@ class DialogueEngine:
             errors.append("Укажите метраж числом от 1 до 5000")
         if not norm_deadline:
             errors.append("Укажите срок")
+        elif deadline_in_past(norm_deadline):
+            errors.append("Укажите будущий срок")
         if errors:
             raise LeadValidationError("; ".join(errors))
 
@@ -556,7 +639,7 @@ class DialogueEngine:
                 updates["area_m2"] = area
         if extraction.deadline:
             deadline = normalize_deadline(extraction.deadline)
-            if deadline and deadline != lead.deadline:
+            if deadline and not deadline_in_past(deadline) and deadline != lead.deadline:
                 lead.deadline = deadline
                 updates["deadline"] = deadline
         if extraction.name:

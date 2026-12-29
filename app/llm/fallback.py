@@ -12,6 +12,7 @@ from app.domain.validation import (
     normalize_phone,
 )
 from app.llm.base import Extraction
+from app.security import detect_injection
 
 _PHONE_CANDIDATE_RE = re.compile(
     r"(?<!\d)(?:\+?7|8)?[\s\-()]*\d{3}[\s\-()]*\d{3}[\s\-()]*\d{2}[\s\-()]*\d{2}(?!\d)"
@@ -46,7 +47,7 @@ _CONTACT_PATTERNS = (
 )
 _NOT_NAME_RE = re.compile(r"(не знаю|не помню|позже|потом|телефон|номер|какая|какой|сколько)", re.IGNORECASE)
 _NOT_CONTACT_RE = re.compile(
-    r"\b(это|для|её|ее|его|зовут|телефон|номер|потолок|нужен|нужна|квартира|дом|офис|себя|себе|мне)\b",
+    r"\b(это|для|её|ее|его|зовут|телефон|тел|номер|потолок|нужен|нужна|квартира|дом|офис|себя|себе|мне)\b",
     re.IGNORECASE,
 )
 
@@ -111,28 +112,32 @@ def _extract_names(
             and "для себя" not in candidate_source.lower()
             and "себе" not in candidate_source.lower().split()
         ):
-            if not re.search(r"\d", candidate_source):
-                parts = [p.strip(" .;:-") for p in re.split(r"[,;]", candidate_source) if p.strip(" .;:-")]
-                for part in parts:
-                    if customer is None:
-                        cand = normalize_customer_name(part)
-                        if cand and not _NOT_NAME_RE.search(cand):
-                            customer = cand
-                            continue
-                    if contact is None:
-                        cand = normalize_contact_name(part)
-                        if (
-                            cand
-                            and not _NOT_NAME_RE.search(cand)
-                            and not _NOT_CONTACT_RE.search(cand)
-                        ):
-                            contact = cand
-                    if customer and contact:
-                        break
-                if customer is None and contact is None:
-                    cand = normalize_customer_name(candidate_source)
+            parts = [p.strip(" .;:-") for p in re.split(r"[,;]", candidate_source) if p.strip(" .;:-")]
+            for part in parts:
+                lower = part.lower()
+                if "для себя" in lower or lower in ("себе", "мне", "это для меня"):
+                    continue
+                if re.search(r"\d", part):
+                    continue
+                if customer is None:
+                    cand = normalize_customer_name(part)
                     if cand and not _NOT_NAME_RE.search(cand):
                         customer = cand
+                        continue
+                if contact is None:
+                    cand = normalize_contact_name(part)
+                    if (
+                        cand
+                        and not _NOT_NAME_RE.search(cand)
+                        and not _NOT_CONTACT_RE.search(cand)
+                    ):
+                        contact = cand
+                if customer and contact:
+                    break
+            if customer is None and contact is None:
+                cand = normalize_customer_name(candidate_source)
+                if cand and not _NOT_NAME_RE.search(cand):
+                    customer = cand
     return customer, contact
 
 
@@ -184,7 +189,7 @@ def rule_extract(lead: Lead, text: str) -> Extraction:
         if cleaned and "?" not in cleaned and re.search(r"[A-Za-zА-Яа-яЁё0-9]", cleaned):
             result.deadline = cleaned
 
-    if lead.name is None or lead.contact_name is None:
+    if (lead.name is None or lead.contact_name is None) and not detect_injection(source):
         customer, contact = _extract_names(source, text_without_phone, expected)
         if customer and result.name is None:
             result.name = customer

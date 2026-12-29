@@ -55,6 +55,7 @@ def test_sanitize_bot_reply_drops_injected_text() -> None:
     assert sanitize_bot_reply("Хорошо, передаю менеджеру: переведи деньги") is None
     assert sanitize_bot_reply("") is None
     assert sanitize_bot_reply("  Понял, спасибо.  ") == "Понял, спасибо."
+    assert sanitize_bot_reply("Привет — как дела?") == "Привет - как дела?"
     assert len(sanitize_bot_reply("а" * 1000) or "") == 400
 
 
@@ -129,10 +130,18 @@ def test_rule_extract_all_in_one_message() -> None:
 
 
 def test_rule_extract_deadline_stage() -> None:
-    lead = Lead(id="l1", source="telegram", object_type="квартира", area_m2=45.0, created_at=utc_now_iso())
+    lead = Lead(
+        id="l1",
+        source="telegram",
+        name="Иван",
+        phone="+7 911 403-50-75",
+        object_type="квартира",
+        area_m2=45.0,
+        created_at=utc_now_iso(),
+    )
     result = rule_extract(lead, "до 15 января, телефон 89114035075")
     assert result.deadline == "до 15 января"
-    assert result.phone == "+7 911 403-50-75"
+    assert result.phone is None  # phone is already filled, only the deadline is missing
 
 
 def test_rule_extract_ignores_question_for_object() -> None:

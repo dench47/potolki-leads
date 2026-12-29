@@ -158,10 +158,10 @@ async def complete_lead(
     username: str = "client_user",
 ) -> Lead:
     lead, _ = await engine.start_new(telegram_user_id, username)
+    await engine.handle_client_message(lead.id, f"{name}, 8 911 403-50-75")
     await engine.handle_client_message(lead.id, "Квартира")
     await engine.handle_client_message(lead.id, "45")
     await engine.handle_client_message(lead.id, "в течение месяца")
-    await engine.handle_client_message(lead.id, f"{name}, 8 911 403-50-75")
     result = store.get_lead(lead.id)
     assert result is not None
     return result

@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS leads (
     manager_name TEXT,
     manual_mode INTEGER NOT NULL DEFAULT 0,
     manager_taken_at TEXT,
-    closed_at TEXT
+    closed_at TEXT,
+    name_clarify_asked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_leads_tg ON leads(telegram_user_id);
 CREATE TABLE IF NOT EXISTS messages (
@@ -98,6 +99,7 @@ _LEAD_UPDATE_COLUMNS = {
     "manual_mode",
     "manager_taken_at",
     "closed_at",
+    "name_clarify_asked",
 }
 
 _LEAD_NEW_COLUMNS = {
@@ -107,6 +109,7 @@ _LEAD_NEW_COLUMNS = {
     "manual_mode": "INTEGER NOT NULL DEFAULT 0",
     "manager_taken_at": "TEXT",
     "closed_at": "TEXT",
+    "name_clarify_asked": "INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -161,6 +164,7 @@ class LeadStore:
             manual_mode=bool(row["manual_mode"]) if "manual_mode" in keys else False,
             manager_taken_at=row["manager_taken_at"] if "manager_taken_at" in keys else None,
             closed_at=row["closed_at"] if "closed_at" in keys else None,
+            name_clarify_asked=bool(row["name_clarify_asked"]) if "name_clarify_asked" in keys else False,
         )
 
     @staticmethod
