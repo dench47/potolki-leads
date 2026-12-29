@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from pathlib import Path
+
+from aiogram import F, Router
+from aiogram.enums import ChatAction
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message
+
+from app.bot.voice import Transcriber
+from app.config import Settings
+from app.services.engine import DialogueEngine
+
+logger = logging.getLogger(__name__)
+
+HELP_TEXT = (
+    "Я помощник студии натяжных потолков. Приму заявку и передам её менеджеру.\n"
+    "Напишите /start, чтобы оставить заявку. Можно писать текстом или голосовыми сообщениями.\n"
+    "/new - начать новую заявку."
+)
+
+
+def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Settings) -> Router:
+    router = Router(name="potolki_leads")
+    router.message.filter(F.chat.type == "private")
+
+    async def safe_answer(message: Message, text: str) -> None:
+        try:
+            await message.answer(text[:4000])
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to send Telegram reply: %s", type(exc).__name__)
+
+    @router.message(CommandStart())
+    async def handle_start(message: Message) -> None:
+        user = message.from_user
+        if user is None:
+            return
+        try:
+            _lead, reply = await engine.start_or_resume(user.id, user.username, user.first_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("start handler error: %s", type(exc).__name__)
+            reply = "Извините, произошла техническая ошибка. Попробуйте ещё раз через минуту."
+        await safe_answer(message, reply)
+
+    @router.message(Command("help"))
+    async def handle_help(message: Message) -> None:
+        await safe_answer(message, HELP_TEXT)
+
+    @router.message(Command("new"))
+    async def handle_new(message: Message) -> None:
+        user = message.from_user
+        if user is None:
+            return
+        try:
+            _lead, reply = await engine.start_new(user.id, user.username, user.first_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("new handler error: %s", type(exc).__name__)
+            reply = "Извините, произошла техническая ошибка. Попробуйте ещё раз через минуту."
+        await safe_answer(message, reply)
+
+    @router.message(F.voice)
+    async def handle_voice(message: Message) -> None:
+        user = message.from_user
+        if user is None or message.voice is None:
+            return
+        if message.voice.file_size and message.voice.file_size > settings.max_voice_bytes:
+            await safe_answer(message, "Голосовое сообщение слишком длинное. Напишите, пожалуйста, текстом.")
+            return
+        try:
+            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+            lead = engine.get_or_create_lead_for_user(user.id, user.username, user.first_name)
+            file = await message.bot.get_file(message.voice.file_id)
+            if not file.file_path:
+                raise RuntimeError("Telegram returned empty file path")
+            voices_dir = Path(settings.voices_dir)
+            voices_dir.mkdir(parents=True, exist_ok=True)
+            audio_path = voices_dir / f"{uuid.uuid4().hex}.ogg"
+            try:
+                await message.bot.download_file(file.file_path, destination=audio_path)
+                transcript = (await transcriber.transcribe(audio_path)).strip()
+            finally:
+                audio_path.unlink(missing_ok=True)
+            if not transcript:
+                reply = "Не удалось распознать голосовое сообщение. Напишите, пожалуйста, текстом."
+            else:
+                await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+                reply = await engine.handle_client_message(lead.id, transcript, kind="voice")
+        except Exception as exc:  # noqa: BLE001
+            logger.error("voice handler error: %s", type(exc).__name__)
+            reply = "Не получилось обработать голосовое. Напишите, пожалуйста, текстом или повторите чуть позже."
+        await safe_answer(message, reply)
+
+    @router.message(F.text)
+    async def handle_text(message: Message) -> None:
+        user = message.from_user
+        if user is None or not message.text:
+            return
+        text = message.text.strip()
+        if text.startswith("/"):
+            await safe_answer(message, HELP_TEXT)
+            return
+        try:
+            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+            lead = engine.get_or_create_lead_for_user(user.id, user.username, user.first_name)
+            reply = await engine.handle_client_message(lead.id, text, kind="text")
+        except Exception as exc:  # noqa: BLE001
+            logger.error("text handler error: %s", type(exc).__name__)
+            reply = "Извините, произошла техническая ошибка. Попробуйте ещё раз через минуту."
+        await safe_answer(message, reply)
+
+    @router.message()
+    async def handle_other(message: Message) -> None:
+        await safe_answer(message, "Я понимаю текст и голосовые сообщения. Напишите, пожалуйста, текстом.")
+
+    return router
