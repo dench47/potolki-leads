@@ -62,7 +62,7 @@ class DialogueEngine:
         self.extractor = extractor
         if manager_chat_ids is None:
             manager_chat_ids = list(getattr(notifier, "chat_ids", []) or [])
-        self.manager_chat_ids = list(manager_chat_ids)
+        self.manager_chat_ids = list(dict.fromkeys(manager_chat_ids))
         self.sync_interval_sec = sync_interval_sec
         self.side_effects_wait_sec = side_effects_wait_sec
         self._side_effects_in_progress: set[str] = set()
@@ -281,29 +281,52 @@ class DialogueEngine:
 
     # ------------------------------------------------------------------ manager / HITL
 
+    def _manager_name_for_chat(self, manager_chat_id: int) -> str:
+        try:
+            index = self.manager_chat_ids.index(manager_chat_id)
+        except ValueError:
+            return "Менеджер"
+        return f"Менеджер {index + 1}"
+
     async def take_lead(self, lead_id: str, manager_chat_id: int) -> str:
         lead = self.store.get_lead(lead_id)
         if lead is None:
             return "Заявка не найдена."
-        if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
-            return "Эта заявка назначена другому менеджеру."
-        manager_name = lead.manager_name
-        if not lead.manager_chat_id:
-            try:
-                idx = self.manager_chat_ids.index(manager_chat_id)
-            except ValueError:
-                idx = 0
-            manager_name = f"Менеджер {idx + 1}"
-            self.store.update_lead(
-                lead.id, manager_chat_id=str(manager_chat_id), manager_name=manager_name
+        if lead.manual_mode and lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
+            return "Заявка уже в работе у другого менеджера."
+        previous_owner = lead.manager_chat_id
+        manager_name = (
+            self._manager_name_for_chat(manager_chat_id)
+            if manager_chat_id in self.manager_chat_ids
+            else (lead.manager_name or "Менеджер")
+        )
+        self.store.update_lead(
+            lead.id, manager_chat_id=str(manager_chat_id), manager_name=manager_name
+        )
+        lead.manager_chat_id = str(manager_chat_id)
+        lead.manager_name = manager_name
+        if previous_owner and str(previous_owner) != str(manager_chat_id):
+            self.store.audit(
+                lead.id, "manager_reassigned", f"manager:{manager_chat_id}", f"from={previous_owner}"
             )
-            lead.manager_chat_id = str(manager_chat_id)
-            lead.manager_name = manager_name
-        await self._set_manual_mode(lead, manager_chat_id, manager_name or "Менеджер")
+        await self._set_manual_mode(lead, manager_chat_id, manager_name)
+        await self._mark_notifications_taken(lead, manager_name)
         return (
             f"Заявка {lead.name or lead.phone or lead.id[:8]} взята в работу. "
             "Пишите ответы сюда или отвечайте на сообщения клиента. /done - вернуть боту."
         )
+
+    async def _mark_notifications_taken(self, lead: Lead, manager_name: str) -> None:
+        links = self.store.get_manager_links_for_lead(lead.id)
+        if not links:
+            return
+        text = format_manager_notification(lead, lead.trello_card_url, manager_name)
+        text = f"{text}\n\nВзята в работу: {manager_name}"
+        for chat_id, message_id in links:
+            try:
+                await self.notifier.edit_manager_notification(chat_id, message_id, text)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Failed to update manager notification: %s", type(exc).__name__)
 
     async def _set_manual_mode(self, lead: Lead, manager_chat_id: int, manager_name: str) -> None:
         was_manual = lead.manual_mode
@@ -356,12 +379,26 @@ class DialogueEngine:
                 return "У вас несколько заявок в работе. Ответьте на сообщение конкретного клиента."
             else:
                 return "Нет активной заявки. Нажмите «Взять в работу» в уведомлении о новой заявке."
-        if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
-            return "Эта заявка назначена другому менеджеру."
+        if lead.manual_mode and lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
+            return "Заявка уже в работе у другого менеджера."
         if not lead.manual_mode:
-            await self._set_manual_mode(
-                lead, manager_chat_id, lead.manager_name or manager_name or "Менеджер"
+            owner_name = (
+                self._manager_name_for_chat(manager_chat_id)
+                if manager_chat_id in self.manager_chat_ids
+                else (manager_name or lead.manager_name or "Менеджер")
             )
+            previous_owner = lead.manager_chat_id
+            self.store.update_lead(
+                lead.id, manager_chat_id=str(manager_chat_id), manager_name=owner_name
+            )
+            lead.manager_chat_id = str(manager_chat_id)
+            lead.manager_name = owner_name
+            if previous_owner and str(previous_owner) != str(manager_chat_id):
+                self.store.audit(
+                    lead.id, "manager_reassigned", f"manager:{manager_chat_id}", f"from={previous_owner}"
+                )
+            await self._set_manual_mode(lead, manager_chat_id, owner_name)
+            await self._mark_notifications_taken(lead, owner_name)
         self.store.add_message(lead.id, "manager", "text", clean_text)
         self.store.audit(lead.id, "manager_message", f"manager:{manager_chat_id}", clean_text[:100])
         await self._kick_side_effects(lead.id)
@@ -393,8 +430,10 @@ class DialogueEngine:
                 return "У вас несколько заявок в работе. Ответьте /done на сообщение конкретного клиента."
             else:
                 return "Нет активной заявки."
+        if not lead.manual_mode:
+            return "Заявка уже не в ручном режиме."
         if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
-            return "Эта заявка назначена другому менеджеру."
+            return "Заявка в работе у другого менеджера."
         self.store.update_lead(lead.id, manual_mode=False)
         lead.manual_mode = False
         self.store.audit(lead.id, "manual_off", f"manager:{manager_chat_id}", "")
@@ -565,20 +604,33 @@ class DialogueEngine:
         lead.manager_name = manager_name
         self.store.audit(lead.id, "manager_assigned", "system", f"{manager_name} chat={chat_id}")
         text = format_manager_notification(lead, lead.trello_card_url, manager_name)
-        try:
-            message_id = await self.notifier.send_manager_notification(
-                chat_id, text, lead.trello_card_url, lead.id
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Manager notification failed for lead %s: %s", lead.id, type(exc).__name__)
-            return
-        if message_id:
+        all_sent = True
+        for target_chat in self.manager_chat_ids:
+            if self.store.has_manager_link(lead.id, target_chat):
+                continue
+            try:
+                message_id = await self.notifier.send_manager_notification(
+                    target_chat, text, lead.trello_card_url, lead.id
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Manager notification failed for lead %s chat %s: %s",
+                    lead.id,
+                    target_chat,
+                    type(exc).__name__,
+                )
+                all_sent = False
+                continue
+            if message_id:
+                self.store.add_manager_link(target_chat, int(message_id), lead.id)
+                self.store.audit(lead.id, "notified", "system", f"chat={target_chat}")
+            else:
+                all_sent = False
+        if all_sent:
             self.store.update_lead(lead.id, notified=True)
             lead.notified = True
-            self.store.add_manager_link(chat_id, int(message_id), lead.id)
-            self.store.audit(lead.id, "notified", "system", f"chat={chat_id}")
         else:
-            logger.error("Manager notification was not delivered for lead %s", lead.id)
+            logger.error("Manager notification was not delivered to all chats for lead %s", lead.id)
 
     # ------------------------------------------------------------------ retry loop
 

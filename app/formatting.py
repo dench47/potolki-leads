@@ -98,7 +98,7 @@ def format_manager_notification(
         f"Срок: {lead.deadline or 'не указан'}",
     ]
     if manager_name:
-        lines.append(f"Менеджер: {manager_name}")
+        lines.append(f"Ответственный: {manager_name}")
     if card_url:
         lines.append(f"Карточка Trello: {card_url}")
     else:

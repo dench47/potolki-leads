@@ -16,6 +16,8 @@ class ManagerNotifier(Protocol):
 
     async def send_manager_message(self, chat_id: int, text: str) -> int | None: ...
 
+    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool: ...
+
     async def send_client_message(self, client_chat_id: int, text: str) -> bool: ...
 
 
@@ -47,6 +49,24 @@ class TelegramNotifier:
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to send manager message to chat %s: %s", chat_id, type(exc).__name__)
             return None
+
+    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool:
+        try:
+            await self.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=text[:4000]
+            )
+            try:
+                await self.bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id, reply_markup=None
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "Failed to edit manager notification in chat %s: %s", chat_id, type(exc).__name__
+            )
+            return False
 
     async def send_client_message(self, client_chat_id: int, text: str) -> bool:
         try:

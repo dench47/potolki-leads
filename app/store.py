@@ -335,6 +335,22 @@ class LeadStore:
             ).fetchone()
         return row["lead_id"] if row else None
 
+    def has_manager_link(self, lead_id: str, chat_id: int) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM manager_links WHERE lead_id = ? AND chat_id = ? LIMIT 1",
+                (lead_id, chat_id),
+            ).fetchone()
+        return bool(row)
+
+    def get_manager_links_for_lead(self, lead_id: str) -> list[tuple[int, int]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT chat_id, message_id FROM manager_links WHERE lead_id = ? ORDER BY rowid ASC",
+                (lead_id,),
+            ).fetchall()
+        return [(int(row["chat_id"]), int(row["message_id"])) for row in rows]
+
     # --- idempotency / dedup / audit
 
     def register_event(

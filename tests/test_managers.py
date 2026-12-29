@@ -14,7 +14,7 @@ def _engine(store: LeadStore, chat_ids: list[int]) -> tuple[DialogueEngine, Fake
     return engine, notifier, trello
 
 
-async def test_round_robin_assigns_leads_to_two_managers(store: LeadStore) -> None:
+async def test_round_robin_responsible_and_broadcast_to_both_managers(store: LeadStore) -> None:
     engine, notifier, trello = _engine(store, [111, 222])
     lead1 = await complete_lead(engine, store, telegram_user_id=701)
     lead2 = await complete_lead(engine, store, telegram_user_id=702)
@@ -23,24 +23,33 @@ async def test_round_robin_assigns_leads_to_two_managers(store: LeadStore) -> No
     assert (lead1.manager_chat_id, lead1.manager_name) == ("111", "Менеджер 1")
     assert (lead2.manager_chat_id, lead2.manager_name) == ("222", "Менеджер 2")
     assert (lead3.manager_chat_id, lead3.manager_name) == ("111", "Менеджер 1")
-    assert [m["chat_id"] for m in notifier.messages] == [111, 222, 111]
-    assert [m["lead_id"] for m in notifier.messages] == [lead1.id, lead2.id, lead3.id]
-    assert "Менеджер: Менеджер 1" in notifier.messages[0]["text"]
-    assert "Менеджер: Менеджер 2" in notifier.messages[1]["text"]
+    # Each lead notification is broadcast to both manager chats, responsible alternates.
+    assert [m["chat_id"] for m in notifier.messages] == [111, 222, 111, 222, 111, 222]
+    by_lead: dict[str, list[dict]] = {}
+    for message in notifier.messages:
+        by_lead.setdefault(message["lead_id"], []).append(message)
+    assert {chat_ids for lead_id in by_lead for chat_ids in [tuple(m["chat_id"] for m in by_lead[lead_id])]} == {
+        (111, 222)
+    }
+    assert all("Ответственный: Менеджер 1" in m["text"] for m in by_lead[lead1.id])
+    assert all("Ответственный: Менеджер 2" in m["text"] for m in by_lead[lead2.id])
+    assert all("Ответственный: Менеджер 1" in m["text"] for m in by_lead[lead3.id])
     assert len(trello.cards) == 3
 
     # Rotation survives an engine restart (stored in SQLite kv).
     engine2, notifier2, _ = _engine(store, [111, 222])
     lead4 = await complete_lead(engine2, store, telegram_user_id=704)
-    assert lead4.manager_chat_id == "222"
-    assert notifier2.messages[0]["chat_id"] == 222
+    assert (lead4.manager_chat_id, lead4.manager_name) == ("222", "Менеджер 2")
+    assert [m["chat_id"] for m in notifier2.messages] == [111, 222]
+    assert all("Ответственный: Менеджер 2" in m["text"] for m in notifier2.messages)
 
 
 async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     engine, notifier, trello = _engine(store, [111, 222])
     lead = await complete_lead(engine, store, telegram_user_id=710)
     assert lead.manager_chat_id == "111"
-    notification_id = notifier.messages[0]["message_id"]
+    lead_notifications = [m for m in notifier.messages if m["lead_id"] == lead.id]
+    assert len(lead_notifications) == 2
 
     result = await engine.take_lead(lead.id, 111)
     assert "взята в работу" in result.lower()
@@ -49,6 +58,9 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert taken.manual_mode is True
     assert notifier.client_messages[-1][0] == 710
     assert "менеджер" in notifier.client_messages[-1][1].lower()
+    # Both manager notifications are marked as taken and buttons are removed.
+    assert len(notifier.edits) == 2
+    assert all("Взята в работу: Менеджер 1" in edit["text"] for edit in notifier.edits)
 
     # Client message is forwarded to the manager and the bot does not auto-reply.
     reply = await engine.handle_client_message(lead.id, "Когда сможете приехать на замер?")
@@ -59,7 +71,7 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert forwarded["text"].startswith("Клиент Иван")
     comments = [text for _card_id, text in trello.comments]
     assert any(c == "Клиент: Когда сможете приехать на замер?" for c in comments)
-    assert any("Менеджер Менеджер 1 взял заявку в работу." == c for c in comments)
+    assert any(c == "Менеджер Менеджер 1 взял заявку в работу." for c in comments)
 
     # Manager replies to the forwarded message.
     manager_reply = await engine.handle_manager_message(
@@ -69,8 +81,6 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert notifier.client_messages[-1] == (710, "Менеджер: Здравствуйте! Завтра в 10:00 удобно?")
     comments = [text for _card_id, text in trello.comments]
     assert any(c == "Менеджер: Здравствуйте! Завтра в 10:00 удобно?" for c in comments)
-    # Notification message id is linked too, and retry does not need it.
-    assert notification_id
 
     done = await engine.finish_manual_dialog(111)
     assert "завершён" in done.lower()
@@ -90,33 +100,45 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert "manual_off" in audit_actions
 
 
-async def test_manager_reply_to_notification_autotakes(store: LeadStore) -> None:
+async def test_second_manager_can_take_lead_from_notification(store: LeadStore) -> None:
     engine, notifier, _trello = _engine(store, [111, 222])
     lead = await complete_lead(engine, store, telegram_user_id=711)
-    notification_id = notifier.messages[0]["message_id"]
+    assert lead.manager_chat_id == "111"  # responsible by round-robin
+    second_chat_notification = next(
+        m for m in notifier.messages if m["lead_id"] == lead.id and m["chat_id"] == 222
+    )
 
     result = await engine.handle_manager_message(
-        111, "Добрый день, уточняю детали заказа", reply_to_message_id=notification_id
+        222,
+        "Добрый день, уточняю детали заказа",
+        reply_to_message_id=second_chat_notification["message_id"],
     )
     assert result is None
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.manual_mode is True
+    assert saved.manager_chat_id == "222"
+    assert saved.manager_name == "Менеджер 2"
     assert notifier.client_messages[-1] == (711, "Менеджер: Добрый день, уточняю детали заказа")
+    assert all("Взята в работу: Менеджер 2" in edit["text"] for edit in notifier.edits)
+    audit_actions = [entry["action"] for entry in store.list_audit(lead.id)]
+    assert "manager_reassigned" in audit_actions
 
 
-async def test_wrong_manager_cannot_take_or_reply(store: LeadStore) -> None:
+async def test_taken_lead_cannot_be_stolen_by_other_manager(store: LeadStore) -> None:
     engine, notifier, _trello = _engine(store, [111, 222])
     lead = await complete_lead(engine, store, telegram_user_id=712)
-    assert lead.manager_chat_id == "111"
+    await engine.take_lead(lead.id, 111)
 
     take_result = await engine.take_lead(lead.id, 222)
-    assert "другому менеджеру" in take_result.lower()
+    assert "уже в работе у другого менеджера" in take_result.lower()
     reply_result = await engine.handle_manager_message(222, "Привет")
     assert "Нет активной заявки" in reply_result
     saved = store.get_lead(lead.id)
     assert saved is not None
-    assert saved.manual_mode is False
+    assert saved.manager_chat_id == "111"
+    assert saved.manual_mode is True
+    assert notifier.client_messages[-1][0] == 712
 
 
 async def test_manager_message_without_active_lead(store: LeadStore) -> None:

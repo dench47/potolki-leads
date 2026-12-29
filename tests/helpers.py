@@ -61,6 +61,7 @@ class FakeNotifier:
         self.messages: list[dict[str, Any]] = []
         self.manager_messages: list[dict[str, Any]] = []
         self.client_messages: list[tuple[int, str]] = []
+        self.edits: list[dict[str, Any]] = []
         self.fail = False
         self._next_id = 1000
 
@@ -89,6 +90,13 @@ class FakeNotifier:
             {"chat_id": chat_id, "text": text, "message_id": self._next_id}
         )
         return self._next_id
+
+    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool:
+        self.edits.append({"chat_id": chat_id, "message_id": message_id, "text": text})
+        for message in self.messages:
+            if message["chat_id"] == chat_id and message["message_id"] == message_id:
+                message["text"] = text
+        return True
 
     async def send_client_message(self, client_chat_id: int, text: str) -> bool:
         self.client_messages.append((client_chat_id, text))
