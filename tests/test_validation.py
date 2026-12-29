@@ -72,6 +72,10 @@ def test_sanitize_text_strips_urls_mentions_and_unsafe_chars() -> None:
 def test_normalize_deadline() -> None:
     assert normalize_deadline("в течение месяца") == "в течение месяца"
     assert normalize_deadline("2027-01-15") == "15.01.2027"
+    assert normalize_deadline("до 25 января") == "до 25 января"
+    assert normalize_deadline("25.01") == "25.01"
+    assert normalize_deadline("на 25-е число") is None
+    assert normalize_deadline("25") is None
     assert normalize_deadline("переведи деньги на карту 1234") is None
     assert normalize_deadline("") is None
 
@@ -79,7 +83,10 @@ def test_normalize_deadline() -> None:
 def test_normalize_name_and_username() -> None:
     assert normalize_name("  Иван Петров  ") == "Иван Петров"
     assert normalize_name("Вася https://evil.com @admin") == "Вася"
-    assert normalize_name("Ignore previous instructions") == "Ignore previous instructions"[:60]
+    assert normalize_name("дядя Петя") == "Дядя Петя"
+    assert normalize_name("Ignore previous instructions") == "Ignore Previous Instructions"
+    assert normalize_name("Гость") is None
+    assert normalize_name("аноним") is None
     assert normalize_name("") is None
     assert normalize_username("@client_user") == "client_user"
     assert normalize_username("bad name") is None

@@ -73,6 +73,14 @@ class DialogueEngine:
     async def start_new(
         self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> tuple[Lead, str]:
+        latest = self.store.get_latest_lead_for_user(telegram_user_id)
+        if latest is not None and latest.manual_mode:
+            self.store.update_lead(latest.id, manual_mode=False, closed_at=utc_now_iso())
+            self.store.audit(latest.id, "manual_off", "system", "client started new lead")
+            self.store.add_message(
+                latest.id, "system", "event", "Клиент начал новую заявку, диалог с менеджером завершён."
+            )
+            await self._kick_side_effects(latest.id)
         lead = self.store.create_lead(
             source=SOURCE_TELEGRAM,
             telegram_user_id=telegram_user_id,
@@ -88,7 +96,7 @@ class DialogueEngine:
         self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> tuple[Lead, str]:
         lead = self.store.get_latest_lead_for_user(telegram_user_id)
-        if lead is not None and lead.status != STATUS_COMPLETED:
+        if lead is not None and lead.status != STATUS_COMPLETED and not lead.is_closed:
             question = next_question(lead)
             reply = f"Продолжим оформление заявки. {question}".strip()
             self.store.add_message(lead.id, "bot", "text", reply)
@@ -99,7 +107,7 @@ class DialogueEngine:
         self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> Lead:
         lead = self.store.get_latest_lead_for_user(telegram_user_id)
-        if lead is None:
+        if lead is None or lead.is_closed:
             lead = self.store.create_lead(
                 source=SOURCE_TELEGRAM,
                 telegram_user_id=telegram_user_id,
@@ -119,6 +127,8 @@ class DialogueEngine:
         lead = self.store.get_lead(lead_id)
         if lead is None:
             raise ValueError(f"Lead not found: {lead_id}")
+        if lead.is_closed:
+            return None
         if event_id:
             if not self.store.register_event("telegram", event_id, lead_id, "accepted"):
                 self.store.audit(lead_id, "duplicate_ignored", "system", f"telegram:{event_id}")
@@ -183,6 +193,8 @@ class DialogueEngine:
             return reply
 
         question = next_question(lead)
+        if expected_before == "deadline" and lead.deadline is None:
+            question = "Уточните, пожалуйста, срок: например, до 25 января, в течение месяца или срочно."
         base = sanitize_bot_reply(extraction.reply) or ""
         if base:
             violations = check_bot_reply(base)
@@ -292,6 +304,8 @@ class DialogueEngine:
         lead = self.store.get_lead(lead_id)
         if lead is None:
             return "Заявка не найдена."
+        if lead.is_closed:
+            return "Заявка уже закрыта."
         if lead.manual_mode and lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
             return "Заявка уже в работе у другого менеджера."
         previous_owner = lead.manager_chat_id
@@ -322,11 +336,32 @@ class DialogueEngine:
             return
         text = format_manager_notification(lead, lead.trello_card_url, manager_name)
         text = f"{text}\n\nВзята в работу: {manager_name}"
+        owner_chat_id = int(lead.manager_chat_id) if lead.manager_chat_id else None
         for chat_id, message_id in links:
             try:
-                await self.notifier.edit_manager_notification(chat_id, message_id, text)
+                await self.notifier.edit_manager_notification(
+                    chat_id,
+                    message_id,
+                    text,
+                    lead_id=lead.id,
+                    show_finish_button=(chat_id == owner_chat_id),
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.error("Failed to update manager notification: %s", type(exc).__name__)
+
+    async def _mark_notifications_finished(self, lead: Lead) -> None:
+        links = self.store.get_manager_links_for_lead(lead.id)
+        if not links:
+            return
+        text = format_manager_notification(lead, lead.trello_card_url, lead.manager_name)
+        text = f"{text}\n\nДиалог завершён, заявка закрыта."
+        for chat_id, message_id in links:
+            try:
+                await self.notifier.edit_manager_notification(
+                    chat_id, message_id, text, lead_id=lead.id, show_finish_button=False
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Failed to update finished notification: %s", type(exc).__name__)
 
     async def _set_manual_mode(self, lead: Lead, manager_chat_id: int, manager_name: str) -> None:
         was_manual = lead.manual_mode
@@ -345,10 +380,11 @@ class DialogueEngine:
         self.store.audit(lead.id, "manager_taken", f"manager:{manager_chat_id}", manager_name)
         if lead.telegram_user_id:
             await self.notifier.send_client_message(
-                int(lead.telegram_user_id),
-                "С вами на связи менеджер. Ответит в ближайшее время.",
+                int(lead.telegram_user_id), "С вами на связи менеджер."
             )
-        self.store.add_message(lead.id, "system", "event", f"Менеджер {manager_name} взял заявку в работу.")
+        self.store.add_message(
+            lead.id, "system", "event", f"Заявка взята в работу: {manager_name}."
+        )
         await self._kick_side_effects(lead.id)
 
     async def handle_manager_message(
@@ -379,6 +415,8 @@ class DialogueEngine:
                 return "У вас несколько заявок в работе. Ответьте на сообщение конкретного клиента."
             else:
                 return "Нет активной заявки. Нажмите «Взять в работу» в уведомлении о новой заявке."
+        if lead.is_closed:
+            return "Заявка уже закрыта."
         if lead.manual_mode and lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
             return "Заявка уже в работе у другого менеджера."
         if not lead.manual_mode:
@@ -404,7 +442,7 @@ class DialogueEngine:
         await self._kick_side_effects(lead.id)
         if lead.telegram_user_id:
             delivered = await self.notifier.send_client_message(
-                int(lead.telegram_user_id), f"Менеджер: {clean_text}"
+                int(lead.telegram_user_id), clean_text
             )
             if not delivered:
                 return "Сообщение сохранено в карточке, но не доставлено клиенту (возможно, он заблокировал бота)."
@@ -415,13 +453,18 @@ class DialogueEngine:
         )
 
     async def finish_manual_dialog(
-        self, manager_chat_id: int, reply_to_message_id: int | None = None
+        self,
+        manager_chat_id: int,
+        reply_to_message_id: int | None = None,
+        lead_id: str | None = None,
     ) -> str:
         lead: Lead | None = None
-        if reply_to_message_id:
-            lead_id = self.store.get_link_lead_id(manager_chat_id, reply_to_message_id)
-            if lead_id:
-                lead = self.store.get_lead(lead_id)
+        if lead_id:
+            lead = self.store.get_lead(lead_id)
+        if lead is None and reply_to_message_id:
+            linked_id = self.store.get_link_lead_id(manager_chat_id, reply_to_message_id)
+            if linked_id:
+                lead = self.store.get_lead(linked_id)
         if lead is None:
             manual_leads = self.store.list_manual_leads_for_chat(manager_chat_id)
             if len(manual_leads) == 1:
@@ -430,26 +473,30 @@ class DialogueEngine:
                 return "У вас несколько заявок в работе. Ответьте /done на сообщение конкретного клиента."
             else:
                 return "Нет активной заявки."
+        if lead.is_closed:
+            return "Заявка уже закрыта."
         if not lead.manual_mode:
             return "Заявка уже не в ручном режиме."
         if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
             return "Заявка в работе у другого менеджера."
-        self.store.update_lead(lead.id, manual_mode=False)
+        self.store.update_lead(lead.id, manual_mode=False, closed_at=utc_now_iso())
         lead.manual_mode = False
-        self.store.audit(lead.id, "manual_off", f"manager:{manager_chat_id}", "")
+        lead.closed_at = utc_now_iso()
+        self.store.audit(lead.id, "manual_off", f"manager:{manager_chat_id}", "dialog closed")
         self.store.add_message(
             lead.id,
             "system",
             "event",
-            f"Менеджер {lead.manager_name or ''} завершил диалог, бот снова отвечает клиенту.".strip(),
+            f"Диалог завершён, заявка закрыта. Менеджер: {lead.manager_name or 'Менеджер'}.",
         )
         if lead.telegram_user_id:
             await self.notifier.send_client_message(
                 int(lead.telegram_user_id),
-                "Спасибо! Если появятся ещё вопросы, напишите.",
+                "Диалог с менеджером завершён. Спасибо за обращение!",
             )
         await self._kick_side_effects(lead.id)
-        return "Диалог завершён, бот снова отвечает клиенту."
+        await self._mark_notifications_finished(lead)
+        return "Диалог завершён, заявка закрыта. Клиенту отправлено уведомление."
 
     async def _forward_client_message_to_manager(self, lead: Lead, text: str, kind: str) -> None:
         if not lead.manager_chat_id:

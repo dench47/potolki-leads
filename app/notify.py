@@ -16,7 +16,14 @@ class ManagerNotifier(Protocol):
 
     async def send_manager_message(self, chat_id: int, text: str) -> int | None: ...
 
-    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool: ...
+    async def edit_manager_notification(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        lead_id: str | None = None,
+        show_finish_button: bool = False,
+    ) -> bool: ...
 
     async def send_client_message(self, client_chat_id: int, text: str) -> bool: ...
 
@@ -50,17 +57,32 @@ class TelegramNotifier:
             logger.error("Failed to send manager message to chat %s: %s", chat_id, type(exc).__name__)
             return None
 
-    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool:
+    async def edit_manager_notification(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        lead_id: str | None = None,
+        show_finish_button: bool = False,
+    ) -> bool:
+        markup = None
+        if show_finish_button and lead_id:
+            markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="Завершить диалог", callback_data=f"finish:{lead_id}")]
+                ]
+            )
         try:
             await self.bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id, text=text[:4000]
+                chat_id=chat_id, message_id=message_id, text=text[:4000], reply_markup=markup
             )
-            try:
-                await self.bot.edit_message_reply_markup(
-                    chat_id=chat_id, message_id=message_id, reply_markup=None
-                )
-            except Exception:  # noqa: BLE001
-                pass
+            if not show_finish_button:
+                try:
+                    await self.bot.edit_message_reply_markup(
+                        chat_id=chat_id, message_id=message_id, reply_markup=None
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return True
         except Exception as exc:  # noqa: BLE001
             logger.error(

@@ -28,13 +28,10 @@ def format_created_at(iso: str | None) -> str:
 
 
 def contact_display(lead: Lead) -> str:
-    parts: list[str] = []
     if lead.name:
-        parts.append(lead.name)
+        return lead.name
     if lead.telegram_username:
-        parts.append(f"@{lead.telegram_username}")
-    if parts:
-        return " ".join(parts)
+        return f"@{lead.telegram_username}"
     if lead.phone:
         return lead.phone
     return "без имени"
@@ -59,12 +56,11 @@ def format_card_title(lead: Lead) -> str:
 
 
 def format_card_description(lead: Lead) -> str:
-    lines = [
-        f"Источник: {lead.source_label}",
-        f"Контакт: {contact_display(lead)}",
-    ]
-    if lead.telegram_user_id:
-        lines.append(f"Telegram ID: {lead.telegram_user_id}")
+    lines = [f"Источник: {lead.source_label}"]
+    if lead.name:
+        lines.append(f"Имя клиента: {lead.name}")
+    if lead.telegram_username:
+        lines.append(f"Telegram: @{lead.telegram_username}")
     lines.extend(
         [
             f"Телефон: {lead.phone or 'не указан'}",
@@ -86,17 +82,20 @@ def format_card_description(lead: Lead) -> str:
 def format_manager_notification(
     lead: Lead, card_url: str | None, manager_name: str | None = None
 ) -> str:
-    contact = contact_display(lead)
+    lines = [f"Новая заявка: {lead.source_label}", ""]
+    if lead.name:
+        lines.append(f"Имя клиента: {lead.name}")
+    if lead.telegram_username:
+        lines.append(f"Telegram: @{lead.telegram_username}")
     if lead.phone:
-        contact = f"{contact}, {lead.phone}"
-    lines = [
-        f"Новая заявка: {lead.source_label}",
-        "",
-        f"Контакт: {contact}",
-        f"Объект: {lead.object_type or 'не указан'}",
-        f"Метраж: {format_area(lead.area_m2)}",
-        f"Срок: {lead.deadline or 'не указан'}",
-    ]
+        lines.append(f"Телефон: {lead.phone}")
+    lines.extend(
+        [
+            f"Объект: {lead.object_type or 'не указан'}",
+            f"Метраж: {format_area(lead.area_m2)}",
+            f"Срок: {lead.deadline or 'не указан'}",
+        ]
+    )
     if manager_name:
         lines.append(f"Ответственный: {manager_name}")
     if card_url:

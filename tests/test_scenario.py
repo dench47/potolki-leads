@@ -31,7 +31,7 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
 
     reply = await engine.handle_client_message(lead.id, "в течение месяца")
     assert store.get_lead(lead.id).deadline == "в течение месяца"  # type: ignore[union-attr]
-    assert "как вас зовут" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
     assert "телефон" in reply.lower()
 
     reply = await engine.handle_client_message(lead.id, "Иван, 8 911 403-50-75")
@@ -50,7 +50,9 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
     card = trello.cards[0]
     assert card["name"] == "Заявка: Иван, квартира, 45 м²"
     assert "Источник: Telegram" in card["desc"]
-    assert "Контакт: Иван @client_user" in card["desc"]
+    assert "Имя клиента: Иван" in card["desc"]
+    assert "Telegram: @client_user" in card["desc"]
+    assert "Telegram ID" not in card["desc"]
     assert "Телефон: +7 911 403-50-75" in card["desc"]
     assert "Объект: квартира" in card["desc"]
     assert "Метраж: 45 м²" in card["desc"]
@@ -59,7 +61,9 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
     assert len(notifier.messages) == 1
     note = notifier.messages[0]
     assert "Новая заявка: Telegram" in note["text"]
-    assert "Иван @client_user, +7 911 403-50-75" in note["text"]
+    assert "Имя клиента: Иван" in note["text"]
+    assert "Telegram: @client_user" in note["text"]
+    assert "Телефон: +7 911 403-50-75" in note["text"]
     assert "Объект: квартира" in note["text"]
     assert "Метраж: 45 м²" in note["text"]
     assert "Срок: в течение месяца" in note["text"]
@@ -266,7 +270,7 @@ async def test_name_is_asked_and_profile_name_is_ignored(
     await engine.handle_client_message(lead.id, "40")
     reply = await engine.handle_client_message(lead.id, "до марта")
     assert reply is not None
-    assert "как вас зовут" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
     assert store.get_lead(lead.id).name is None  # type: ignore[union-attr]
 
     reply = await engine.handle_client_message(
@@ -279,3 +283,24 @@ async def test_name_is_asked_and_profile_name_is_ignored(
     assert saved.status == STATUS_COMPLETED
     assert reply is not None and "Спасибо, Мария!" in reply
     assert "ИмяИзПрофиля" not in reply
+
+
+async def test_ambiguous_deadline_asks_clarification(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(851, "profile_user2")
+    await engine.handle_client_message(lead.id, "Квартира")
+    await engine.handle_client_message(lead.id, "100")
+    reply = await engine.handle_client_message(lead.id, "на 25-е число")
+    assert reply is not None
+    assert "Уточните, пожалуйста, срок" in reply
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.deadline is None
+
+    reply = await engine.handle_client_message(lead.id, "до 25 января")
+    assert reply is not None
+    assert "как к вам обращаться" in reply.lower()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.deadline == "до 25 января"

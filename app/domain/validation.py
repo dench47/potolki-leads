@@ -13,6 +13,30 @@ _SAFE_TEXT_RE = re.compile(r"[^0-9A-Za-zА-Яа-яЁё\s.,;:!?()+\-/№°']")
 _NAME_RE = re.compile(r"[^A-Za-zА-Яа-яЁё\s\-']")
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
 _EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+_VOWEL_RE = re.compile(r"[AEIOUYaeiouyАЕЁИОУЫЭЮЯаеёиоуыэюя]")
+_NAME_STOPWORDS = {
+    "не знаю",
+    "не скажу",
+    "аноним",
+    "тест",
+    "тестовый",
+    "хз",
+    "нет",
+    "да",
+    "гость",
+    "клиент",
+    "имя",
+    "фио",
+    "какой-то",
+    "какая-то",
+}
+_DATE_NUM_RE = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b")
+_PERIOD_RE = re.compile(
+    r"(январ|феврал|март|апрел|ма[йяе]|июн|июл|август|сентябр|октябр|ноябр|декабр"
+    r"|месяц|недел|год|лет|квартал|весн|осен|зим|дн|сут|сегодня|завтра|послезавтра"
+    r"|срочн|праздник|новосель|ремонт)",
+    re.IGNORECASE,
+)
 
 
 def sanitize_text(value: object, max_len: int = 80) -> str | None:
@@ -97,6 +121,9 @@ def normalize_deadline(value: object) -> str | None:
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s)
     if m:
         return f"{m.group(3)}.{m.group(2)}.{m.group(1)}"
+    # Reject ambiguous dates without month or timeframe: "25", "на 25 число", "до 25-го".
+    if re.search(r"\d", s) and not _DATE_NUM_RE.search(s) and not _PERIOD_RE.search(s):
+        return None
     return s
 
 
@@ -110,7 +137,22 @@ def normalize_name(value: object) -> str | None:
     s = _SPACES_RE.sub(" ", s).strip(" -'")
     if not s:
         return None
-    return s[:60].strip()
+    words = [word for word in s.split(" ") if word][:3]
+    cleaned: list[str] = []
+    for word in words:
+        word = word.strip("-")
+        if len(word) < 2 or not _VOWEL_RE.search(word):
+            return None
+        parts = [part.capitalize() for part in word.split("-") if part]
+        if not parts:
+            return None
+        cleaned.append("-".join(parts))
+    result = " ".join(cleaned)
+    if len(result) > 40:
+        result = result[:40].strip()
+    if result.lower() in _NAME_STOPWORDS:
+        return None
+    return result
 
 
 def normalize_username(value: object) -> str | None:

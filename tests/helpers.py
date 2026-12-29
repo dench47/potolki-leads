@@ -91,8 +91,23 @@ class FakeNotifier:
         )
         return self._next_id
 
-    async def edit_manager_notification(self, chat_id: int, message_id: int, text: str) -> bool:
-        self.edits.append({"chat_id": chat_id, "message_id": message_id, "text": text})
+    async def edit_manager_notification(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        lead_id: str | None = None,
+        show_finish_button: bool = False,
+    ) -> bool:
+        self.edits.append(
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+                "lead_id": lead_id,
+                "show_finish_button": show_finish_button,
+            }
+        )
         for message in self.messages:
             if message["chat_id"] == chat_id and message["message_id"] == message_id:
                 message["text"] = text

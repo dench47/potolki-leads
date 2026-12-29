@@ -178,6 +178,20 @@ def create_manager_router(engine: DialogueEngine, settings: Settings) -> Router:
             except Exception:  # noqa: BLE001
                 pass
 
+    @manager_router.callback_query(F.data.startswith("finish:"))
+    async def on_finish(callback: CallbackQuery) -> None:
+        lead_id = (callback.data or "")[7:]
+        result = await engine.finish_manual_dialog(callback.message.chat.id, lead_id=lead_id)
+        try:
+            await callback.answer("Готово")
+        except Exception:  # noqa: BLE001
+            pass
+        if isinstance(callback.message, Message):
+            try:
+                await callback.message.answer(result)
+            except Exception:  # noqa: BLE001
+                pass
+
     @manager_router.message(CommandStart())
     async def manager_start(message: Message) -> None:
         await message.answer(MANAGER_HELP)

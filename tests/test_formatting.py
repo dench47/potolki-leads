@@ -33,8 +33,9 @@ def test_card_title_and_description() -> None:
     assert format_card_title(lead) == "Заявка: Иван, квартира, 45 м²"
     desc = format_card_description(lead)
     assert "Источник: Telegram" in desc
-    assert "Контакт: Иван @ivan" in desc
-    assert "Telegram ID: 42" in desc
+    assert "Имя клиента: Иван" in desc
+    assert "Telegram: @ivan" in desc
+    assert "Telegram ID" not in desc
     assert "Телефон: +7 911 403-50-75" in desc
     assert "Объект: квартира" in desc
     assert "Метраж: 45 м²" in desc
@@ -48,7 +49,9 @@ def test_description_and_notification_add_injection_note() -> None:
     assert "Пометка: в переписке была попытка сбить бота" in format_card_description(lead)
     notification = format_manager_notification(lead, "https://trello.com/c/x")
     assert "Новая заявка: Telegram" in notification
-    assert "Контакт: Иван @ivan, +7 911 403-50-75" in notification
+    assert "Имя клиента: Иван" in notification
+    assert "Telegram: @ivan" in notification
+    assert "Телефон: +7 911 403-50-75" in notification
     assert "Карточка Trello: https://trello.com/c/x" in notification
     assert "Пометка: в переписке была попытка сбить бота" in notification
 
@@ -60,7 +63,7 @@ def test_notification_without_card_url() -> None:
 
 def test_confirmation_and_contacts() -> None:
     lead = _lead()
-    assert contact_display(lead) == "Иван @ivan"
+    assert contact_display(lead) == "Иван"
     confirmation = format_confirmation(lead)
     assert "Спасибо, Иван!" in confirmation
     assert "Объект: квартира" in confirmation
@@ -81,6 +84,8 @@ def test_format_comment() -> None:
         == "Клиент (голосовое, расшифровка): Квартира 40"
     )
     assert format_comment(Message(id=3, role="bot", kind="text", text="Вопрос?", **base)) == "Бот: Вопрос?"
+    assert format_comment(Message(id=5, role="manager", kind="text", text="Здравствуйте", **base)) == "Менеджер: Здравствуйте"
+    assert format_comment(Message(id=6, role="system", kind="event", text="Заявка закрыта.", **base)) == "Заявка закрыта."
     assert (
         format_comment(Message(id=4, role="client", kind="form", text="Заявка с сайта\nИмя: Анна", **base))
         == "Заявка с сайта\nИмя: Анна"

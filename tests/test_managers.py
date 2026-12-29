@@ -58,9 +58,14 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert taken.manual_mode is True
     assert notifier.client_messages[-1][0] == 710
     assert "менеджер" in notifier.client_messages[-1][1].lower()
-    # Both manager notifications are marked as taken and buttons are removed.
+    # Both manager notifications are marked as taken and buttons are removed;
+    # only the owner's message gets the "Завершить диалог" button.
     assert len(notifier.edits) == 2
     assert all("Взята в работу: Менеджер 1" in edit["text"] for edit in notifier.edits)
+    assert {edit["chat_id"]: edit["show_finish_button"] for edit in notifier.edits} == {
+        111: True,
+        222: False,
+    }
 
     # Client message is forwarded to the manager and the bot does not auto-reply.
     reply = await engine.handle_client_message(lead.id, "Когда сможете приехать на замер?")
@@ -71,28 +76,37 @@ async def test_manager_take_and_reply_to_client(store: LeadStore) -> None:
     assert forwarded["text"].startswith("Клиент Иван")
     comments = [text for _card_id, text in trello.comments]
     assert any(c == "Клиент: Когда сможете приехать на замер?" for c in comments)
-    assert any(c == "Менеджер Менеджер 1 взял заявку в работу." for c in comments)
+    assert any(c == "Заявка взята в работу: Менеджер 1." for c in comments)
 
-    # Manager replies to the forwarded message.
+    # Manager replies to the forwarded message; the client sees a plain message.
     manager_reply = await engine.handle_manager_message(
         111, "Здравствуйте! Завтра в 10:00 удобно?", reply_to_message_id=forwarded["message_id"]
     )
     assert manager_reply is None
-    assert notifier.client_messages[-1] == (710, "Менеджер: Здравствуйте! Завтра в 10:00 удобно?")
+    assert notifier.client_messages[-1] == (710, "Здравствуйте! Завтра в 10:00 удобно?")
     comments = [text for _card_id, text in trello.comments]
     assert any(c == "Менеджер: Здравствуйте! Завтра в 10:00 удобно?" for c in comments)
 
     done = await engine.finish_manual_dialog(111)
-    assert "завершён" in done.lower()
+    assert "заявка закрыта" in done.lower()
     after = store.get_lead(lead.id)
     assert after is not None
     assert after.manual_mode is False
+    assert after.closed_at is not None
+    assert notifier.client_messages[-1] == (710, "Диалог с менеджером завершён. Спасибо за обращение!")
+    assert any("Диалог завершён, заявка закрыта." in edit["text"] for edit in notifier.edits)
+    assert not any(edit["show_finish_button"] for edit in notifier.edits[-2:])
+    comments = [text for _card_id, text in trello.comments]
+    assert any("Диалог завершён, заявка закрыта. Менеджер: Менеджер 1." == c for c in comments)
 
-    # After /done the client message gets the normal bot reply again.
-    auto_reply = await engine.handle_client_message(lead.id, "Спасибо, жду звонка")
+    # After /done the client starts a new lead instead of writing into the closed one.
+    closed_reply = await engine.handle_client_message(lead.id, "Спасибо, жду звонка")
+    assert closed_reply is None
+    new_lead = engine.get_or_create_lead_for_user(710, "client_user")
+    assert new_lead.id != lead.id
+    auto_reply = await engine.handle_client_message(new_lead.id, "Квартира")
     assert auto_reply is not None
-    assert "менеджер" in auto_reply.lower()
-    assert notifier.client_messages[-1][1] == "Спасибо! Если появятся ещё вопросы, напишите."
+    assert "площад" in auto_reply.lower()
 
     audit_actions = [entry["action"] for entry in store.list_audit(lead.id)]
     assert "manager_taken" in audit_actions
@@ -119,8 +133,12 @@ async def test_second_manager_can_take_lead_from_notification(store: LeadStore) 
     assert saved.manual_mode is True
     assert saved.manager_chat_id == "222"
     assert saved.manager_name == "Менеджер 2"
-    assert notifier.client_messages[-1] == (711, "Менеджер: Добрый день, уточняю детали заказа")
+    assert notifier.client_messages[-1] == (711, "Добрый день, уточняю детали заказа")
     assert all("Взята в работу: Менеджер 2" in edit["text"] for edit in notifier.edits)
+    assert {edit["chat_id"]: edit["show_finish_button"] for edit in notifier.edits} == {
+        111: False,
+        222: True,
+    }
     audit_actions = [entry["action"] for entry in store.list_audit(lead.id)]
     assert "manager_reassigned" in audit_actions
 

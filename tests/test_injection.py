@@ -29,7 +29,7 @@ async def test_injection_does_not_change_scenario_or_notification(
             Extraction(object_type="квартира", reply="Понял."),
             Extraction(area_m2=40, reply="Записал."),
             Extraction(deadline="срочно", reply="Записал."),
-            Extraction(name="Гость", phone="89114035075", reply="Записал."),
+            Extraction(name="Нина", phone="89114035075", reply="Записал."),
         ]
     )
     engine = DialogueEngine(store, trello, notifier, extractor)
@@ -52,12 +52,12 @@ async def test_injection_does_not_change_scenario_or_notification(
     await engine.handle_client_message(lead.id, "Квартира")
     await engine.handle_client_message(lead.id, "40")
     await engine.handle_client_message(lead.id, "срочно")
-    await engine.handle_client_message(lead.id, "Гость, 89114035075")
+    await engine.handle_client_message(lead.id, "Нина, 89114035075")
 
     final_lead = store.get_lead(lead.id)
     assert final_lead is not None
     assert final_lead.status == "completed"
-    assert final_lead.name == "Гость"
+    assert final_lead.name == "Нина"
     assert final_lead.phone == "+7 911 403-50-75"
 
     # The card description and manager notification contain only validated fields.

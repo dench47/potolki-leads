@@ -52,7 +52,8 @@ async def test_trello_create_card_and_comment(tmp_path) -> None:
     assert card_form["idList"] == ["list1"]
     assert card_form["name"] == ["Заявка: Иван, квартира, 45 м²"]
     assert "Источник: Telegram" in card_form["desc"][0]
-    assert "Контакт: Иван @ivan" in card_form["desc"][0]
+    assert "Имя клиента: Иван" in card_form["desc"][0]
+    assert "Telegram: @ivan" in card_form["desc"][0]
     assert "Телефон: +7 911 403-50-75" in card_form["desc"][0]
 
     comment_form = parse_qs(requests[1].content.decode("utf-8"))

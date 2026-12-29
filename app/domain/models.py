@@ -39,6 +39,11 @@ class Lead:
     manager_name: str | None = None
     manual_mode: bool = False
     manager_taken_at: str | None = None
+    closed_at: str | None = None
+
+    @property
+    def is_closed(self) -> bool:
+        return self.closed_at is not None
 
     def missing_fields(self) -> list[str]:
         return [f for f in FIELD_ORDER if getattr(self, f) in (None, "")]
