@@ -11,12 +11,24 @@ import os
 import socket
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+MSK = timezone(timedelta(hours=3))
+RESULT_LABELS = {
+    "failed": "аварийное завершение сервиса",
+    "signal": "процесс убит сигналом",
+    "exit-code": "ненулевой код выхода",
+    "watchdog": "сработал watchdog",
+    "timeout": "таймаут запуска или остановки",
+    "core-dump": "аварийное завершение, core dump",
+    "resources": "нехватка ресурсов",
+    "protocol": "ошибка протокола",
+}
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -81,10 +93,12 @@ def main() -> int:
     except OSError:
         pass
 
-    now = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+    now = datetime.now(MSK).strftime("%d.%m.%Y %H:%M:%S МСК")
+    label = RESULT_LABELS.get(args.result)
+    reason = f"{label} ({args.result})" if label else args.result
     text = (
         f"Сервис {args.unit} упал или остановился аварийно.\n"
-        f"Причина: {args.result}\n"
+        f"Причина: {reason}\n"
         f"Хост: {socket.gethostname()}\n"
         f"Время: {now}\n"
         f"Проверьте логи: journalctl -u {args.unit} -n 50 --no-pager\n"

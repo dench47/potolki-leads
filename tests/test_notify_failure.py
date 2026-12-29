@@ -83,7 +83,9 @@ def test_always_flag_sends_for_failure_unit(monkeypatch, env_file: Path) -> None
     )
     assert nf.main() == 0
     assert len(_FakeClient.sent) == 2
-    assert "Причина: failed" in _FakeClient.sent[0][1]["text"]
+    text = _FakeClient.sent[0][1]["text"]
+    assert "Причина: аварийное завершение сервиса (failed)" in text
+    assert "МСК" in text
 
 
 def test_missing_config_returns_error(monkeypatch, tmp_path: Path) -> None:
