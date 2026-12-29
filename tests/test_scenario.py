@@ -263,6 +263,74 @@ async def test_comment_failure_is_retried(
     assert store.list_unsynced_messages(lead.id) == []
 
 
+async def test_llm_full_human_reply_with_question_is_used_without_duplication(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    extractor = ScriptedExtractor(
+        [
+            Extraction(
+                name="Иван",
+                phone="89114035075",
+                reply="Приятно познакомиться, Иван! Подскажите, что за объект: квартира, дом или офис?",
+            )
+        ]
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(900, "u900")
+    reply = await engine.handle_client_message(lead.id, "Иван, 89114035075")
+    assert reply == (
+        "Приятно познакомиться, Иван! Подскажите, что за объект: квартира, дом или офис?"
+    )
+    assert extractor.calls[0]["hint"] is None
+
+
+async def test_llm_human_reply_for_past_deadline_uses_hint(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    human_reply = (
+        "Ого, 25 декабря уже позади. На какой новый срок ориентируемся, "
+        "например, до конца января?"
+    )
+    extractor = ScriptedExtractor(
+        handler=lambda lead, text: Extraction(deadline=None, reply=human_reply)
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(901, "u901")
+    store.update_lead(
+        lead.id, name="Иван", phone="+7 911 403-50-75", object_type="квартира", area_m2=40.0
+    )
+    reply = await engine.handle_client_message(lead.id, "25 декабря")
+    assert reply == human_reply
+    assert extractor.calls[0]["hint"] == "past_deadline"
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.deadline is None
+    assert saved.status == STATUS_IN_PROGRESS
+
+
+async def test_llm_human_reply_for_nickname_clarification(
+    store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
+) -> None:
+    human_reply = (
+        "Чупакабра звучит эпично :) Но для заявки подскажите, пожалуйста, "
+        "настоящее имя, ФИО или название организации?"
+    )
+    extractor = ScriptedExtractor(
+        handler=lambda lead, text: Extraction(
+            name=None, contact_name="Чупакабра", phone="89114035075", reply=human_reply
+        )
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(902, "u902")
+    reply = await engine.handle_client_message(lead.id, "Чупакабра, 89114035075")
+    assert reply == human_reply
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name is None
+    assert saved.contact_name == "Чупакабра"
+    assert saved.name_clarify_asked is True
+
+
 async def test_in_progress_lead_is_not_synced(engine: DialogueEngine, store: LeadStore) -> None:
     lead, _ = await engine.start_new(404, "u404", "Гость")
     assert store.get_lead(lead.id).status == STATUS_IN_PROGRESS  # type: ignore[union-attr]
@@ -436,7 +504,8 @@ async def test_past_deadline_is_rejected_and_clarified(
     await engine.handle_client_message(lead.id, "40")
     reply = await engine.handle_client_message(lead.id, "25.12.2020")
     assert reply is not None
-    assert "Эта дата уже прошла" in reply
+    assert "дата уже прошла" in reply.lower()
+    assert "?" in reply
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.deadline is None

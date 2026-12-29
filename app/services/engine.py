@@ -166,13 +166,26 @@ class DialogueEngine:
             await self._kick_side_effects(lead.id)
             return reply
 
+        hint: str | None = None
+        if deadline_in_past(clean_text):
+            hint = "past_deadline"
+        elif expected_before == "name" and re.search(
+            r"(для себя|себе|мне|это для меня)", clean_text, re.IGNORECASE
+        ):
+            hint = "self_lead"
+        elif kind == "voice" and expected_before in ("name", "phone"):
+            hint = "voice"
+
         history = self.store.list_messages(lead.id)
-        extraction = await self._extract(lead, history[:-1], clean_text)
+        extraction = await self._extract(lead, history[:-1], clean_text, hint=hint)
         deadline_candidate = (
             normalize_deadline(extraction.deadline) if extraction.deadline else None
         )
-        past_deadline = bool(deadline_candidate and deadline_in_past(deadline_candidate))
+        past_deadline = deadline_in_past(clean_text) or bool(
+            deadline_candidate and deadline_in_past(deadline_candidate)
+        )
         self._apply_extraction(lead, extraction)
+        generated = self._clean_llm_reply(lead, extraction.reply)
 
         # If the client gave a nickname or role instead of a real customer name,
         # clarify once with mild humor; accept it as contact_name meanwhile.
@@ -214,26 +227,27 @@ class DialogueEngine:
                     self.store.audit(
                         lead.id, "name_clarify", "system", f"nickname={candidate}"
                     )
-                    lowered_candidate = candidate.lower()
-                    role_stems = (
-                        "дяд", "тёт", "тет", "мам", "пап", "жен", "муж", "сын", "доч",
-                        "брат", "сестр", "секретар",
-                    )
-                    if any(lowered_candidate.startswith(stem) for stem in role_stems):
-                        reply = (
-                            f"Хорошо, контактное лицо записал: {candidate}. "
-                            "А на кого оформить заявку: имя, ФИО или название организации?"
-                        )
+                    if generated and "?" in generated:
+                        reply = generated
                     else:
-                        reply = (
-                            f"{candidate} - интересный вариант :), но для заявки нужно "
-                            "настоящее имя, ФИО или название организации. Как записать заказчика?"
+                        lowered_candidate = candidate.lower()
+                        role_stems = (
+                            "дяд", "тёт", "тет", "мам", "пап", "жен", "муж", "сын", "доч",
+                            "брат", "сестр", "секретар",
                         )
-                    if lead.phone is None:
-                        reply += " И телефон для связи, пожалуйста."
-                    if is_first_message:
-                        reply = f"{GREETING} {reply}"
-                    reply = reply[:900]
+                        if any(lowered_candidate.startswith(stem) for stem in role_stems):
+                            reply = (
+                                f"Хорошо, контактное лицо записал: {candidate}. "
+                                "А на кого оформить заявку: имя, ФИО или название организации?"
+                            )
+                        else:
+                            reply = (
+                                f"{candidate} - интересный вариант :), но для заявки нужно "
+                                "настоящее имя, ФИО или название организации. Как записать заказчика?"
+                            )
+                        if lead.phone is None:
+                            reply += " И телефон для связи, пожалуйста."
+                    reply = self._with_greeting_if_needed(reply, is_first_message)
                     self.store.add_message(lead.id, "bot", "text", reply)
                     return reply
                 # Client insisted on the nickname after one clarification: accept it.
@@ -259,48 +273,103 @@ class DialogueEngine:
             and lead.phone is None
             and expected_before in ("name", "phone")
         ):
-            reply = (
-                "Не расслышал номер телефона. Продиктуйте, пожалуйста, "
-                "ещё раз медленнее или напишите цифрами."
-            )
-            if is_first_message:
-                reply = f"{GREETING} {reply}"
-            reply = reply[:900]
+            gen_low = generated.lower()
+            if generated and "?" in generated and any(
+                word in gen_low for word in ("телефон", "номер", "цифр", "продикт", "напиш")
+            ):
+                reply = generated
+            else:
+                reply = (
+                    "В голосовом не расслышал номер телефона. Напишите его цифрами "
+                    "или продиктуйте ещё раз чуть медленнее, пожалуйста."
+                )
+            reply = self._with_greeting_if_needed(reply, is_first_message)
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return reply
+
+        if expected_before == "deadline" and lead.deadline is None and past_deadline:
+            gen_low = generated.lower()
+            past_markers = ("прошл", "позади", "минул", "неактуальн", "уже было", "ушл", "поздн")
+            if generated and "?" in generated and any(word in gen_low for word in past_markers):
+                reply = generated
+            else:
+                reply = (
+                    "Смотрю, эта дата уже прошла. На какой срок тогда ориентируемся? "
+                    "Например, до конца января или в течение пары месяцев."
+                )
+            reply = self._with_greeting_if_needed(reply, is_first_message)
             self.store.add_message(lead.id, "bot", "text", reply)
             return reply
 
         question = next_question(lead)
         if expected_before == "deadline" and lead.deadline is None:
-            if past_deadline:
-                question = (
-                    "Эта дата уже прошла. Уточните, пожалуйста, будущий срок: "
-                    "например, до 25 января следующего года или в течение месяца."
-                )
-            else:
-                question = "Уточните, пожалуйста, срок: например, до 25 января, в течение месяца или срочно."
+            question = (
+                "Уточните, пожалуйста, срок: например, до 25 января, "
+                "в течение месяца или срочно."
+            )
         if (
             expected_before == "name"
             and lead.name is None
             and re.search(r"(для себя|себе|мне|это для меня)", clean_text, re.IGNORECASE)
         ):
             question = "Хорошо! Тогда напишите, пожалуйста, ваше имя или ФИО и телефон для связи."
-        base = sanitize_bot_reply(extraction.reply) or ""
-        if base:
-            violations = check_bot_reply(base)
-            if violations:
-                logger.warning(
-                    "LLM reply dropped by guardrails for lead %s: %s",
-                    lead.id,
-                    ", ".join(violations),
-                )
-                self.store.audit(lead.id, "guardrail_violation", "system", "; ".join(violations))
-                base = ""
-        reply = f"{base} {question}".strip() if base else question
-        if is_first_message:
-            reply = f"{GREETING} {reply}"
-        reply = reply[:900]
+        if generated:
+            if "?" in generated and self._reply_covers_field(lead, generated):
+                reply = generated
+            else:
+                reply = f"{generated} {question}".strip()
+        else:
+            reply = question
+        reply = self._with_greeting_if_needed(reply, is_first_message)
         self.store.add_message(lead.id, "bot", "text", reply)
         return reply
+
+    def _clean_llm_reply(self, lead: Lead, raw_reply: str | None) -> str:
+        base = sanitize_bot_reply(raw_reply) or ""
+        if not base:
+            return ""
+        violations = check_bot_reply(base)
+        if violations:
+            logger.warning(
+                "LLM reply dropped by guardrails for lead %s: %s",
+                lead.id,
+                ", ".join(violations),
+            )
+            self.store.audit(lead.id, "guardrail_violation", "system", "; ".join(violations))
+            return ""
+        return base
+
+    @staticmethod
+    def _reply_covers_field(lead: Lead, reply: str) -> bool:
+        low = reply.lower()
+        missing = lead.missing_fields()
+        need_name = "name" in missing
+        need_phone = "phone" in missing
+        if need_name:
+            name_ok = any(
+                word in low
+                for word in ("имя", "фио", "организац", "обращ", "заказчик", "как к вам", "как вас", "представ")
+            )
+            phone_ok = (not need_phone) or any(
+                word in low for word in ("телефон", "номер", "звон", "цифр", "связ")
+            )
+            return name_ok and phone_ok
+        if need_phone:
+            return any(word in low for word in ("телефон", "номер", "звон", "цифр", "связ"))
+        if "object_type" in missing:
+            return any(word in low for word in ("объект", "квартир", "дом", "офис", "помещен"))
+        if "area_m2" in missing:
+            return any(word in low for word in ("площад", "метр", "квадрат", "размер"))
+        if "deadline" in missing:
+            return any(word in low for word in ("срок", "когда", "дат", "январ", "месяц", "дн"))
+        return True
+
+    @staticmethod
+    def _with_greeting_if_needed(reply: str, is_first_message: bool) -> str:
+        text = reply.strip()
+        if is_first_message and not text.lower().startswith(("здравствуй", "привет", "добрый")):
+            text = f"{GREETING} {text}"
+        return text[:900]
 
     # ------------------------------------------------------------------ Website entry point
 
@@ -612,10 +681,12 @@ class DialogueEngine:
 
     # ------------------------------------------------------------------ extraction
 
-    async def _extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:
+    async def _extract(
+        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+    ) -> Extraction:
         if self.extractor is not None:
             try:
-                return await self.extractor.extract(lead, history, text)
+                return await self.extractor.extract(lead, history, text, hint=hint)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "LLM extraction failed for lead %s: %s; using rule fallback",

@@ -51,7 +51,9 @@ class DeepSeekExtractor(Extractor):
         self.timeout = settings.deepseek_timeout_sec
         self._transport = transport
 
-    async def extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:
+    async def extract(
+        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+    ) -> Extraction:
         detected_phone = extract_phone_from_text(text)
         prompt_text = text
         if detected_phone:
@@ -62,7 +64,12 @@ class DeepSeekExtractor(Extractor):
             "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_prompt(lead, history, prompt_text)},
+                {
+                    "role": "user",
+                    "content": build_user_prompt(
+                        lead, history, prompt_text, hint, detected_phone=bool(detected_phone)
+                    ),
+                },
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.3,

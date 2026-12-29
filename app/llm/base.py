@@ -41,5 +41,7 @@ class ExtractionError(Exception):
 
 
 class Extractor:
-    async def extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:  # pragma: no cover
+    async def extract(
+        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+    ) -> Extraction:  # pragma: no cover
         raise NotImplementedError

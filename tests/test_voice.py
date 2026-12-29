@@ -70,7 +70,7 @@ async def test_voice_without_phone_asks_again_explicitly(
     reply = await engine.handle_client_message(lead.id, "телефон в 811-455", kind="voice")
     assert reply is not None
     assert "Я услышал" not in reply
-    assert "Не расслышал номер телефона" in reply
+    assert "не расслышал номер телефона" in reply.lower()
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.status == "in_progress"
