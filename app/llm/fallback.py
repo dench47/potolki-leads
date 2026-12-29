@@ -6,6 +6,7 @@ from app.domain.models import Lead
 from app.domain.validation import (
     normalize_area,
     normalize_deadline,
+    normalize_name,
     normalize_object,
     normalize_phone,
 )
@@ -14,11 +15,19 @@ from app.llm.base import Extraction
 _PHONE_CANDIDATE_RE = re.compile(
     r"(?<!\d)(?:\+?7|8)?[\s\-()]*\d{3}[\s\-()]*\d{3}[\s\-()]*\d{2}[\s\-()]*\d{2}(?!\d)"
 )
-_AREA_RE = re.compile(r"(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+_AREA_RE = re.compile(r"(-?\d+(?:[.,]\d+)?)", re.IGNORECASE)
 _AREA_UNIT_RE = re.compile(r"(кв|м2|м²|квадрат|метр|\bм\b)", re.IGNORECASE)
 _GREETING_RE = re.compile(
     r"^(привет|здравствуй\w*|добр\w+\s+(день|вечер|утро)|hello|hi)\b", re.IGNORECASE
 )
+_NAME_PATTERNS = (
+    re.compile(
+        r"(?:меня\s+зовут|звут|зовут|мо[её]\s+имя|имя)\s*[:\-]?\s*"
+        r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*(?:\s+[A-Za-zА-Яа-яЁё\-]+){0,2})",
+        re.IGNORECASE,
+    ),
+)
+_NOT_NAME_RE = re.compile(r"(не знаю|не помню|позже|потом|телефон|номер|какая|какой|сколько)", re.IGNORECASE)
 
 
 def extract_phone_from_text(text: str) -> str | None:
@@ -37,6 +46,25 @@ def strip_phone_candidates(text: str) -> str:
         return " " if len(digits) in (10, 11) else match.group(0)
 
     return _PHONE_CANDIDATE_RE.sub(_replace, text)
+
+
+def _extract_name(source: str, text_without_phone: str, expected: str | None) -> str | None:
+    for pattern in _NAME_PATTERNS:
+        for match in pattern.finditer(source):
+            candidate = normalize_name(match.group(1))
+            if candidate and not _NOT_NAME_RE.search(candidate):
+                return candidate
+    if expected in ("name", "phone"):
+        candidate_source = text_without_phone.strip(" ,;:-")
+        if not candidate_source or "?" in candidate_source or re.search(r"\d", candidate_source):
+            return None
+        candidate = normalize_name(candidate_source)
+        if not candidate or _NOT_NAME_RE.search(candidate):
+            return None
+        words = candidate.split()
+        if 1 <= len(words) <= 3:
+            return candidate
+    return None
 
 
 def rule_extract(lead: Lead, text: str) -> Extraction:
@@ -86,5 +114,10 @@ def rule_extract(lead: Lead, text: str) -> Extraction:
         cleaned = normalize_deadline(cleaned)
         if cleaned and "?" not in cleaned and re.search(r"[A-Za-zА-Яа-яЁё0-9]", cleaned):
             result.deadline = cleaned
+
+    if lead.name is None:
+        name = _extract_name(source, text_without_phone, expected)
+        if name:
+            result.name = name
 
     return result

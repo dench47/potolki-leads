@@ -28,6 +28,7 @@ class Extraction:
     object_type: str | None = None
     area_m2: float | None = None
     deadline: str | None = None
+    name: str | None = None
     phone: str | None = None
     reply: str | None = None
 

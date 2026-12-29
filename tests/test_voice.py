@@ -43,34 +43,36 @@ async def test_voice_transcript_goes_to_card_as_voice_comment(
     trello: FakeTrello,
     notifier: FakeNotifier,
 ) -> None:
-    lead, _ = await engine.start_new(707, "voice_user", "Анна")
+    lead, _ = await engine.start_new(707, "voice_user")
     await engine.handle_client_message(lead.id, "Квартира 40 метров", kind="voice")
     await engine.handle_client_message(lead.id, "в течение месяца")
-    await engine.handle_client_message(lead.id, "89114035075")
+    await engine.handle_client_message(lead.id, "Анна, 89114035075")
 
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.status == "completed"
     assert saved.object_type == "квартира"
     assert saved.area_m2 == 40.0
+    assert saved.name == "Анна"
     assert len(trello.cards) == 1
     assert len(notifier.messages) == 1
     comments = [text for _card_id, text in trello.comments]
     voice_comments = [c for c in comments if c.startswith("Клиент (голосовое, расшифровка):")]
     assert voice_comments == ["Клиент (голосовое, расшифровка): Квартира 40 метров"]
     assert any("Метраж: 40 м²" in c for c in comments if c.startswith("Бот: Спасибо"))
-    assert any(c.startswith("Бот: Я услышал: «Квартира 40 метров».") for c in comments)
+    assert not any("Я услышал" in c for c in comments)
 
 
 async def test_voice_without_phone_asks_again_explicitly(
     engine: DialogueEngine, store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
 ) -> None:
-    lead, _ = await engine.start_new(708, "voice_user2", "Анна")
+    lead, _ = await engine.start_new(708, "voice_user2")
     await engine.handle_client_message(lead.id, "Квартира")
     await engine.handle_client_message(lead.id, "40")
     await engine.handle_client_message(lead.id, "в течение месяца")
     reply = await engine.handle_client_message(lead.id, "телефон в 811-455", kind="voice")
-    assert reply.startswith("Я услышал: «телефон в 811-455».")
+    assert reply is not None
+    assert "Я услышал" not in reply
     assert "Не расслышал номер телефона" in reply
     saved = store.get_lead(lead.id)
     assert saved is not None
@@ -79,7 +81,8 @@ async def test_voice_without_phone_asks_again_explicitly(
     assert trello.cards == []
     assert notifier.messages == []
 
-    final_reply = await engine.handle_client_message(lead.id, "89114035075")
+    final_reply = await engine.handle_client_message(lead.id, "Анна, 89114035075")
+    assert final_reply is not None
     assert "Заявка принята" in final_reply
     assert len(trello.cards) == 1
     assert len(notifier.messages) == 1

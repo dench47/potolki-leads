@@ -30,7 +30,11 @@ CREATE TABLE IF NOT EXISTS leads (
     completed_at TEXT,
     trello_card_id TEXT,
     trello_card_url TEXT,
-    notified INTEGER NOT NULL DEFAULT 0
+    notified INTEGER NOT NULL DEFAULT 0,
+    manager_chat_id TEXT,
+    manager_name TEXT,
+    manual_mode INTEGER NOT NULL DEFAULT 0,
+    manager_taken_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_leads_tg ON leads(telegram_user_id);
 CREATE TABLE IF NOT EXISTS messages (
@@ -43,6 +47,34 @@ CREATE TABLE IF NOT EXISTS messages (
     trello_synced INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id);
+CREATE TABLE IF NOT EXISTS processed_events (
+    source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    lead_id TEXT,
+    outcome TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source, event_id)
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_id TEXT,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    details TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_lead ON audit_log(lead_id);
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS manager_links (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    lead_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 """
 
 _LEAD_UPDATE_COLUMNS = {
@@ -58,6 +90,17 @@ _LEAD_UPDATE_COLUMNS = {
     "trello_card_id",
     "trello_card_url",
     "notified",
+    "manager_chat_id",
+    "manager_name",
+    "manual_mode",
+    "manager_taken_at",
+}
+
+_LEAD_NEW_COLUMNS = {
+    "manager_chat_id": "TEXT",
+    "manager_name": "TEXT",
+    "manual_mode": "INTEGER NOT NULL DEFAULT 0",
+    "manager_taken_at": "TEXT",
 }
 
 
@@ -73,7 +116,14 @@ class LeadStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(leads)")}
+        for column, definition in _LEAD_NEW_COLUMNS.items():
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {definition}")
 
     def close(self) -> None:
         with self._lock:
@@ -81,6 +131,7 @@ class LeadStore:
 
     @staticmethod
     def _row_to_lead(row: sqlite3.Row) -> Lead:
+        keys = set(row.keys())
         return Lead(
             id=row["id"],
             source=row["source"],
@@ -98,6 +149,10 @@ class LeadStore:
             trello_card_id=row["trello_card_id"],
             trello_card_url=row["trello_card_url"],
             notified=bool(row["notified"]),
+            manager_chat_id=row["manager_chat_id"] if "manager_chat_id" in keys else None,
+            manager_name=row["manager_name"] if "manager_name" in keys else None,
+            manual_mode=bool(row["manual_mode"]) if "manual_mode" in keys else False,
+            manager_taken_at=row["manager_taken_at"] if "manager_taken_at" in keys else None,
         )
 
     @staticmethod
@@ -120,9 +175,10 @@ class LeadStore:
         telegram_user_id: int | None = None,
         telegram_username: str | None = None,
         name: str | None = None,
+        lead_id: str | None = None,
     ) -> Lead:
         lead = Lead(
-            id=uuid.uuid4().hex,
+            id=lead_id or uuid.uuid4().hex,
             source=source,
             status=STATUS_IN_PROGRESS,
             telegram_user_id=telegram_user_id,
@@ -146,6 +202,12 @@ class LeadStore:
             )
             self._conn.commit()
         return lead
+
+    def delete_lead(self, lead_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM messages WHERE lead_id = ?", (lead_id,))
+            self._conn.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
+            self._conn.commit()
 
     def get_lead(self, lead_id: str) -> Lead | None:
         with self._lock:
@@ -210,6 +272,115 @@ class LeadStore:
         with self._lock:
             row = self._conn.execute("SELECT COUNT(*) AS c FROM leads").fetchone()
         return int(row["c"])
+
+    # --- manager assignment and HITL
+
+    def assign_manager(self, lead_id: str, manager_chat_ids: list[int]) -> tuple[int | None, str | None]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT manager_chat_id, manager_name FROM leads WHERE id = ?", (lead_id,)
+            ).fetchone()
+            if row is None:
+                return None, None
+            if row["manager_chat_id"]:
+                try:
+                    return int(row["manager_chat_id"]), row["manager_name"]
+                except ValueError:
+                    return None, row["manager_name"]
+            if not manager_chat_ids:
+                return None, None
+            kv_row = self._conn.execute("SELECT value FROM kv WHERE key = 'rr_index'").fetchone()
+            try:
+                counter = int(kv_row["value"]) if kv_row else 0
+            except (TypeError, ValueError):
+                counter = 0
+            idx = counter % len(manager_chat_ids)
+            chat_id = manager_chat_ids[idx]
+            manager_name = f"Менеджер {idx + 1}"
+            self._conn.execute(
+                "INSERT INTO kv (key, value) VALUES ('rr_index', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(counter + 1),),
+            )
+            self._conn.execute(
+                "UPDATE leads SET manager_chat_id = ?, manager_name = ? WHERE id = ?",
+                (str(chat_id), manager_name, lead_id),
+            )
+            self._conn.commit()
+            return chat_id, manager_name
+
+    def list_manual_leads_for_chat(self, chat_id: int) -> list[Lead]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM leads WHERE manager_chat_id = ? AND manual_mode = 1 "
+                "ORDER BY manager_taken_at DESC, created_at DESC",
+                (str(chat_id),),
+            ).fetchall()
+        return [self._row_to_lead(r) for r in rows]
+
+    def add_manager_link(self, chat_id: int, message_id: int, lead_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO manager_links (chat_id, message_id, lead_id, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (chat_id, message_id, lead_id, utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def get_link_lead_id(self, chat_id: int, message_id: int) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT lead_id FROM manager_links WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
+            ).fetchone()
+        return row["lead_id"] if row else None
+
+    # --- idempotency / dedup / audit
+
+    def register_event(
+        self, source: str, event_id: str, lead_id: str | None = None, outcome: str = "accepted"
+    ) -> bool:
+        """Atomic insert-first dedup: returns False if the event was already seen."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO processed_events (source, event_id, lead_id, outcome, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (source, event_id, lead_id, outcome, utc_now_iso()),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def get_event_lead_id(self, source: str, event_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT lead_id FROM processed_events WHERE source = ? AND event_id = ?",
+                (source, event_id),
+            ).fetchone()
+        return row["lead_id"] if row else None
+
+    def mark_event_outcome(self, source: str, event_id: str, outcome: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE processed_events SET outcome = ? WHERE source = ? AND event_id = ?",
+                (outcome, source, event_id),
+            )
+            self._conn.commit()
+
+    def audit(self, lead_id: str | None, action: str, actor: str, details: str | None = None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO audit_log (lead_id, action, actor, details, created_at) VALUES (?, ?, ?, ?, ?)",
+                (lead_id, action, actor, details, utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def list_audit(self, lead_id: str) -> list[dict[str, object]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT action, actor, details, created_at FROM audit_log WHERE lead_id = ? ORDER BY id ASC",
+                (lead_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # --- messages
 

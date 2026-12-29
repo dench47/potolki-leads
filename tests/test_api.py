@@ -65,6 +65,31 @@ def test_site_api_creates_lead_card_and_notification(
     assert "Метраж: 32 м²" in comments[0]
 
 
+def test_site_api_duplicate_event_id_returns_same_lead(
+    engine: DialogueEngine,
+    store: LeadStore,
+    trello: FakeTrello,
+    notifier: FakeNotifier,
+    settings: Settings,
+) -> None:
+    payload = {
+        "name": "Анна",
+        "phone": "8 911 403 50 75",
+        "object_type": "квартира",
+        "area_m2": 32,
+        "deadline": "до конца января",
+        "event_id": "web-api-dup-1",
+    }
+    with _client(engine, store, settings) as client:
+        first = client.post("/api/leads", json=payload)
+        second = client.post("/api/leads", json=payload)
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+    assert store.count_leads() == 1
+    assert len(trello.cards) == 1
+    assert len(notifier.messages) == 1
+
+
 def test_site_api_validation_error(
     engine: DialogueEngine,
     store: LeadStore,

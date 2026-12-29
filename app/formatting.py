@@ -83,7 +83,9 @@ def format_card_description(lead: Lead) -> str:
     return "\n".join(lines)
 
 
-def format_manager_notification(lead: Lead, card_url: str | None) -> str:
+def format_manager_notification(
+    lead: Lead, card_url: str | None, manager_name: str | None = None
+) -> str:
     contact = contact_display(lead)
     if lead.phone:
         contact = f"{contact}, {lead.phone}"
@@ -95,6 +97,8 @@ def format_manager_notification(lead: Lead, card_url: str | None) -> str:
         f"Метраж: {format_area(lead.area_m2)}",
         f"Срок: {lead.deadline or 'не указан'}",
     ]
+    if manager_name:
+        lines.append(f"Менеджер: {manager_name}")
     if card_url:
         lines.append(f"Карточка Trello: {card_url}")
     else:
@@ -117,7 +121,7 @@ def format_confirmation(lead: Lead) -> str:
 
 
 def format_comment(message: Message) -> str:
-    if message.kind == "form":
+    if message.kind in ("form", "event"):
         return message.text[:4000]
     if message.role == "client":
         if message.kind == "voice":
@@ -126,6 +130,8 @@ def format_comment(message: Message) -> str:
             prefix = "Клиент"
     elif message.role == "bot":
         prefix = "Бот"
+    elif message.role == "manager":
+        prefix = "Менеджер"
     else:
         prefix = "Система"
     return f"{prefix}: {message.text[:4000]}"

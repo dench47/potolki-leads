@@ -56,14 +56,42 @@ class FakeTrello:
 
 
 class FakeNotifier:
-    def __init__(self) -> None:
+    def __init__(self, chat_ids: list[int] | None = None) -> None:
+        self.chat_ids = chat_ids or [123456]
         self.messages: list[dict[str, Any]] = []
+        self.manager_messages: list[dict[str, Any]] = []
+        self.client_messages: list[tuple[int, str]] = []
         self.fail = False
+        self._next_id = 1000
 
-    async def notify_manager(self, text: str, card_url: str | None = None) -> bool:
+    async def send_manager_notification(
+        self, chat_id: int, text: str, card_url: str | None, lead_id: str
+    ) -> int | None:
         if self.fail:
             raise RuntimeError("notify failed")
-        self.messages.append({"text": text, "card_url": card_url})
+        self._next_id += 1
+        self.messages.append(
+            {
+                "chat_id": chat_id,
+                "text": text,
+                "card_url": card_url,
+                "lead_id": lead_id,
+                "message_id": self._next_id,
+            }
+        )
+        return self._next_id
+
+    async def send_manager_message(self, chat_id: int, text: str) -> int | None:
+        if self.fail:
+            raise RuntimeError("manager message failed")
+        self._next_id += 1
+        self.manager_messages.append(
+            {"chat_id": chat_id, "text": text, "message_id": self._next_id}
+        )
+        return self._next_id
+
+    async def send_client_message(self, client_chat_id: int, text: str) -> bool:
+        self.client_messages.append((client_chat_id, text))
         return True
 
 
@@ -106,11 +134,11 @@ async def complete_lead(
     name: str = "Иван",
     username: str = "client_user",
 ) -> Lead:
-    lead, _ = await engine.start_new(telegram_user_id, username, name)
+    lead, _ = await engine.start_new(telegram_user_id, username)
     await engine.handle_client_message(lead.id, "Квартира")
     await engine.handle_client_message(lead.id, "45")
     await engine.handle_client_message(lead.id, "в течение месяца")
-    await engine.handle_client_message(lead.id, "8 911 403-50-75")
+    await engine.handle_client_message(lead.id, f"{name}, 8 911 403-50-75")
     result = store.get_lead(lead.id)
     assert result is not None
     return result

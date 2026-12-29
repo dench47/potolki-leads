@@ -4,12 +4,19 @@ import logging
 from typing import Protocol
 
 from aiogram import Bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 logger = logging.getLogger(__name__)
 
 
 class ManagerNotifier(Protocol):
-    async def notify_manager(self, text: str, card_url: str | None = None) -> bool: ...
+    async def send_manager_notification(
+        self, chat_id: int, text: str, card_url: str | None, lead_id: str
+    ) -> int | None: ...
+
+    async def send_manager_message(self, chat_id: int, text: str) -> int | None: ...
+
+    async def send_client_message(self, client_chat_id: int, text: str) -> bool: ...
 
 
 class TelegramNotifier:
@@ -17,15 +24,34 @@ class TelegramNotifier:
         self.bot = bot
         self.chat_ids = chat_ids
 
-    async def notify_manager(self, text: str, card_url: str | None = None) -> bool:
-        if not self.chat_ids:
-            logger.error("MANAGER_CHAT_ID is not configured; manager notification skipped")
+    async def send_manager_notification(
+        self, chat_id: int, text: str, card_url: str | None, lead_id: str
+    ) -> int | None:
+        buttons = [InlineKeyboardButton(text="Взять в работу", callback_data=f"take:{lead_id}")]
+        if card_url:
+            buttons.append(InlineKeyboardButton(text="Карточка Trello", url=card_url))
+        markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
+        try:
+            message = await self.bot.send_message(
+                chat_id=chat_id, text=text[:4000], reply_markup=markup
+            )
+            return int(message.message_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to notify manager chat %s: %s", chat_id, type(exc).__name__)
+            return None
+
+    async def send_manager_message(self, chat_id: int, text: str) -> int | None:
+        try:
+            message = await self.bot.send_message(chat_id=chat_id, text=text[:4000])
+            return int(message.message_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to send manager message to chat %s: %s", chat_id, type(exc).__name__)
+            return None
+
+    async def send_client_message(self, client_chat_id: int, text: str) -> bool:
+        try:
+            await self.bot.send_message(chat_id=client_chat_id, text=text[:4000])
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to send client message to chat %s: %s", client_chat_id, type(exc).__name__)
             return False
-        sent_any = False
-        for chat_id in self.chat_ids:
-            try:
-                await self.bot.send_message(chat_id=chat_id, text=text[:4000])
-                sent_any = True
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Failed to notify manager chat %s: %s", chat_id, type(exc).__name__)
-        return sent_any

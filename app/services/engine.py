@@ -11,10 +11,12 @@ from app.domain.models import (
     SOURCE_TELEGRAM,
     STATUS_COMPLETED,
     STATUS_IN_PROGRESS,
+    utc_now_iso,
 )
 from app.domain.validation import (
     normalize_area,
     normalize_deadline,
+    normalize_event_id,
     normalize_name,
     normalize_object,
     normalize_phone,
@@ -26,6 +28,7 @@ from app.formatting import (
     format_confirmation,
     format_manager_notification,
 )
+from app.guardrails import check_bot_reply
 from app.llm.base import Extraction, Extractor, sanitize_bot_reply
 from app.llm.fallback import rule_extract
 from app.llm.prompts import GREETING, next_question
@@ -49,6 +52,7 @@ class DialogueEngine:
         notifier: ManagerNotifier,
         extractor: Extractor | None = None,
         *,
+        manager_chat_ids: list[int] | None = None,
         sync_interval_sec: float = 20.0,
         side_effects_wait_sec: float = 5.0,
     ):
@@ -56,6 +60,9 @@ class DialogueEngine:
         self.trello = trello
         self.notifier = notifier
         self.extractor = extractor
+        if manager_chat_ids is None:
+            manager_chat_ids = list(getattr(notifier, "chat_ids", []) or [])
+        self.manager_chat_ids = list(manager_chat_ids)
         self.sync_interval_sec = sync_interval_sec
         self.side_effects_wait_sec = side_effects_wait_sec
         self._side_effects_in_progress: set[str] = set()
@@ -64,20 +71,21 @@ class DialogueEngine:
     # ------------------------------------------------------------------ Telegram entry points
 
     async def start_new(
-        self, telegram_user_id: int, username: str | None, name: str | None
+        self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> tuple[Lead, str]:
         lead = self.store.create_lead(
             source=SOURCE_TELEGRAM,
             telegram_user_id=telegram_user_id,
             telegram_username=normalize_username(username),
-            name=normalize_name(name),
+            name=None,
         )
+        self.store.audit(lead.id, "lead_created", "client", "telegram")
         reply = f"{GREETING} {next_question(lead)}"
         self.store.add_message(lead.id, "bot", "text", reply)
         return lead, reply
 
     async def start_or_resume(
-        self, telegram_user_id: int, username: str | None, name: str | None
+        self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> tuple[Lead, str]:
         lead = self.store.get_latest_lead_for_user(telegram_user_id)
         if lead is not None and lead.status != STATUS_COMPLETED:
@@ -85,10 +93,10 @@ class DialogueEngine:
             reply = f"Продолжим оформление заявки. {question}".strip()
             self.store.add_message(lead.id, "bot", "text", reply)
             return lead, reply
-        return await self.start_new(telegram_user_id, username, name)
+        return await self.start_new(telegram_user_id, username)
 
     def get_or_create_lead_for_user(
-        self, telegram_user_id: int, username: str | None, name: str | None
+        self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> Lead:
         lead = self.store.get_latest_lead_for_user(telegram_user_id)
         if lead is None:
@@ -96,14 +104,25 @@ class DialogueEngine:
                 source=SOURCE_TELEGRAM,
                 telegram_user_id=telegram_user_id,
                 telegram_username=normalize_username(username),
-                name=normalize_name(name),
+                name=None,
             )
+            self.store.audit(lead.id, "lead_created", "client", "telegram")
         return lead
 
-    async def handle_client_message(self, lead_id: str, text: str, kind: str = "text") -> str:
+    async def handle_client_message(
+        self,
+        lead_id: str,
+        text: str,
+        kind: str = "text",
+        event_id: str | None = None,
+    ) -> str | None:
         lead = self.store.get_lead(lead_id)
         if lead is None:
             raise ValueError(f"Lead not found: {lead_id}")
+        if event_id:
+            if not self.store.register_event("telegram", event_id, lead_id, "accepted"):
+                self.store.audit(lead_id, "duplicate_ignored", "system", f"telegram:{event_id}")
+                return None
         clean_text = (text or "").strip()
         if not clean_text:
             return next_question(lead) or "Напишите, пожалуйста, сообщение текстом."
@@ -115,19 +134,20 @@ class DialogueEngine:
         self.store.add_message(lead.id, "client", kind, clean_text)
         if detect_injection(clean_text):
             logger.warning("Possible prompt injection in lead %s", lead.id)
+            self.store.audit(lead.id, "injection_detected", "system", "client message")
             if not lead.injection_flag:
                 self.store.update_lead(lead.id, injection_flag=True)
                 lead.injection_flag = True
 
-        voice_prefix = ""
-        if kind == "voice":
-            heard = " ".join(clean_text.split())
-            if len(heard) > 300:
-                heard = heard[:300].rstrip()
-            voice_prefix = f"Я услышал: «{heard}».\n"
+        # Human-in-the-loop: manager took the dialog, bot forwards messages to the manager.
+        if lead.manual_mode:
+            self.store.audit(lead.id, "client_message_manual", "client", kind)
+            await self._kick_side_effects(lead.id)
+            await self._forward_client_message_to_manager(lead, clean_text, kind)
+            return None
 
         if lead.status == STATUS_COMPLETED:
-            reply = voice_prefix + "Спасибо, передал ваше сообщение менеджеру."
+            reply = "Спасибо, передал ваше сообщение менеджеру."
             self.store.add_message(lead.id, "bot", "text", reply)
             await self._kick_side_effects(lead.id)
             return reply
@@ -138,31 +158,45 @@ class DialogueEngine:
 
         if lead.is_complete():
             if self.store.try_mark_completed(lead.id):
-                reply = voice_prefix + format_confirmation(lead)
+                reply = format_confirmation(lead)
                 self.store.add_message(lead.id, "bot", "text", reply)
+                self.store.audit(lead.id, "lead_completed", "system", f"source={lead.source}")
                 await self._kick_side_effects(lead.id)
                 return reply
             # Another concurrent update completed this lead first.
             return format_confirmation(lead)
 
-        if kind == "voice" and expected_before == "phone" and lead.phone is None:
+        if (
+            kind == "voice"
+            and "phone" in missing_before
+            and lead.phone is None
+            and expected_before in ("name", "phone")
+        ):
             reply = (
                 "Не расслышал номер телефона. Продиктуйте, пожалуйста, "
                 "ещё раз медленнее или напишите цифрами."
             )
             if is_first_message:
                 reply = f"{GREETING} {reply}"
-            reply = (voice_prefix + reply)[:900]
+            reply = reply[:900]
             self.store.add_message(lead.id, "bot", "text", reply)
             return reply
 
         question = next_question(lead)
         base = sanitize_bot_reply(extraction.reply) or ""
+        if base:
+            violations = check_bot_reply(base)
+            if violations:
+                logger.warning(
+                    "LLM reply dropped by guardrails for lead %s: %s",
+                    lead.id,
+                    ", ".join(violations),
+                )
+                self.store.audit(lead.id, "guardrail_violation", "system", "; ".join(violations))
+                base = ""
         reply = f"{base} {question}".strip() if base else question
         if is_first_message:
             reply = f"{GREETING} {reply}"
-        if kind == "voice":
-            reply = voice_prefix + reply
         reply = reply[:900]
         self.store.add_message(lead.id, "bot", "text", reply)
         return reply
@@ -177,7 +211,17 @@ class DialogueEngine:
         object_type: str,
         area_m2: Any,
         deadline: str,
+        event_id: str | None = None,
     ) -> Lead:
+        norm_event_id = normalize_event_id(event_id)
+        if norm_event_id:
+            existing_id = self.store.get_event_lead_id("site", norm_event_id)
+            if existing_id:
+                existing = self.store.get_lead(existing_id)
+                if existing is not None:
+                    self.store.audit(existing.id, "duplicate_ignored", "system", f"site:{norm_event_id}")
+                    return existing
+
         norm_name = normalize_name(name)
         norm_phone = normalize_phone(phone)
         norm_object = strict_object(object_type)
@@ -198,6 +242,17 @@ class DialogueEngine:
             raise LeadValidationError("; ".join(errors))
 
         lead = self.store.create_lead(source=SOURCE_SITE, name=norm_name)
+        if norm_event_id:
+            if not self.store.register_event("site", norm_event_id, lead.id, "accepted"):
+                self.store.delete_lead(lead.id)
+                existing_id = self.store.get_event_lead_id("site", norm_event_id)
+                existing = self.store.get_lead(existing_id) if existing_id else None
+                if existing is not None:
+                    self.store.audit(existing.id, "duplicate_ignored", "system", f"site:{norm_event_id}")
+                    return existing
+                raise LeadValidationError("Повторная заявка уже обработана")
+        self.store.audit(lead.id, "lead_created", "site", f"event={norm_event_id or 'none'}")
+
         lead.object_type = norm_object
         lead.area_m2 = norm_area
         lead.deadline = norm_deadline
@@ -220,8 +275,161 @@ class DialogueEngine:
         )
         self.store.add_message(lead.id, "client", "form", form_text)
         self.store.try_mark_completed(lead.id)
+        self.store.audit(lead.id, "lead_completed", "system", "source=site")
         await self._kick_side_effects(lead.id)
         return self.store.get_lead(lead.id) or lead
+
+    # ------------------------------------------------------------------ manager / HITL
+
+    async def take_lead(self, lead_id: str, manager_chat_id: int) -> str:
+        lead = self.store.get_lead(lead_id)
+        if lead is None:
+            return "Заявка не найдена."
+        if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
+            return "Эта заявка назначена другому менеджеру."
+        manager_name = lead.manager_name
+        if not lead.manager_chat_id:
+            try:
+                idx = self.manager_chat_ids.index(manager_chat_id)
+            except ValueError:
+                idx = 0
+            manager_name = f"Менеджер {idx + 1}"
+            self.store.update_lead(
+                lead.id, manager_chat_id=str(manager_chat_id), manager_name=manager_name
+            )
+            lead.manager_chat_id = str(manager_chat_id)
+            lead.manager_name = manager_name
+        await self._set_manual_mode(lead, manager_chat_id, manager_name or "Менеджер")
+        return (
+            f"Заявка {lead.name or lead.phone or lead.id[:8]} взята в работу. "
+            "Пишите ответы сюда или отвечайте на сообщения клиента. /done - вернуть боту."
+        )
+
+    async def _set_manual_mode(self, lead: Lead, manager_chat_id: int, manager_name: str) -> None:
+        was_manual = lead.manual_mode
+        self.store.update_lead(
+            lead.id,
+            manual_mode=True,
+            manager_chat_id=str(manager_chat_id),
+            manager_name=manager_name,
+            manager_taken_at=lead.manager_taken_at or utc_now_iso(),
+        )
+        lead.manual_mode = True
+        lead.manager_chat_id = str(manager_chat_id)
+        lead.manager_name = manager_name
+        if was_manual:
+            return
+        self.store.audit(lead.id, "manager_taken", f"manager:{manager_chat_id}", manager_name)
+        if lead.telegram_user_id:
+            await self.notifier.send_client_message(
+                int(lead.telegram_user_id),
+                "С вами на связи менеджер. Ответит в ближайшее время.",
+            )
+        self.store.add_message(lead.id, "system", "event", f"Менеджер {manager_name} взял заявку в работу.")
+        await self._kick_side_effects(lead.id)
+
+    async def handle_manager_message(
+        self,
+        manager_chat_id: int,
+        text: str,
+        *,
+        reply_to_message_id: int | None = None,
+        event_id: str | None = None,
+        manager_name: str | None = None,
+    ) -> str | None:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            return None
+        if event_id:
+            if not self.store.register_event("manager", event_id, None, "accepted"):
+                return None
+        lead: Lead | None = None
+        if reply_to_message_id:
+            lead_id = self.store.get_link_lead_id(manager_chat_id, reply_to_message_id)
+            if lead_id:
+                lead = self.store.get_lead(lead_id)
+        if lead is None:
+            manual_leads = self.store.list_manual_leads_for_chat(manager_chat_id)
+            if len(manual_leads) == 1:
+                lead = manual_leads[0]
+            elif len(manual_leads) > 1:
+                return "У вас несколько заявок в работе. Ответьте на сообщение конкретного клиента."
+            else:
+                return "Нет активной заявки. Нажмите «Взять в работу» в уведомлении о новой заявке."
+        if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
+            return "Эта заявка назначена другому менеджеру."
+        if not lead.manual_mode:
+            await self._set_manual_mode(
+                lead, manager_chat_id, lead.manager_name or manager_name or "Менеджер"
+            )
+        self.store.add_message(lead.id, "manager", "text", clean_text)
+        self.store.audit(lead.id, "manager_message", f"manager:{manager_chat_id}", clean_text[:100])
+        await self._kick_side_effects(lead.id)
+        if lead.telegram_user_id:
+            delivered = await self.notifier.send_client_message(
+                int(lead.telegram_user_id), f"Менеджер: {clean_text}"
+            )
+            if not delivered:
+                return "Сообщение сохранено в карточке, но не доставлено клиенту (возможно, он заблокировал бота)."
+            return None
+        return (
+            "Клиент пришёл с сайта, сообщение сохранено в карточке. "
+            f"Свяжитесь с ним по телефону {lead.phone or ''}."
+        )
+
+    async def finish_manual_dialog(
+        self, manager_chat_id: int, reply_to_message_id: int | None = None
+    ) -> str:
+        lead: Lead | None = None
+        if reply_to_message_id:
+            lead_id = self.store.get_link_lead_id(manager_chat_id, reply_to_message_id)
+            if lead_id:
+                lead = self.store.get_lead(lead_id)
+        if lead is None:
+            manual_leads = self.store.list_manual_leads_for_chat(manager_chat_id)
+            if len(manual_leads) == 1:
+                lead = manual_leads[0]
+            elif len(manual_leads) > 1:
+                return "У вас несколько заявок в работе. Ответьте /done на сообщение конкретного клиента."
+            else:
+                return "Нет активной заявки."
+        if lead.manager_chat_id and str(lead.manager_chat_id) != str(manager_chat_id):
+            return "Эта заявка назначена другому менеджеру."
+        self.store.update_lead(lead.id, manual_mode=False)
+        lead.manual_mode = False
+        self.store.audit(lead.id, "manual_off", f"manager:{manager_chat_id}", "")
+        self.store.add_message(
+            lead.id,
+            "system",
+            "event",
+            f"Менеджер {lead.manager_name or ''} завершил диалог, бот снова отвечает клиенту.".strip(),
+        )
+        if lead.telegram_user_id:
+            await self.notifier.send_client_message(
+                int(lead.telegram_user_id),
+                "Спасибо! Если появятся ещё вопросы, напишите.",
+            )
+        await self._kick_side_effects(lead.id)
+        return "Диалог завершён, бот снова отвечает клиенту."
+
+    async def _forward_client_message_to_manager(self, lead: Lead, text: str, kind: str) -> None:
+        if not lead.manager_chat_id:
+            return
+        try:
+            chat_id = int(lead.manager_chat_id)
+        except ValueError:
+            return
+        who = f"Клиент {lead.name}" if lead.name else "Клиент"
+        label = " (голосовое, расшифровка)" if kind == "voice" else ""
+        try:
+            message_id = await self.notifier.send_manager_message(
+                chat_id, f"{who}{label}: {text}"[:4000]
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to forward client message to manager: %s", type(exc).__name__)
+            return
+        if message_id:
+            self.store.add_manager_link(chat_id, int(message_id), lead.id)
 
     # ------------------------------------------------------------------ extraction
 
@@ -235,6 +443,7 @@ class DialogueEngine:
                     lead.id,
                     type(exc).__name__,
                 )
+                self.store.audit(lead.id, "llm_fallback", "system", type(exc).__name__)
         return rule_extract(lead, text)
 
     def _apply_extraction(self, lead: Lead, extraction: Extraction) -> None:
@@ -254,6 +463,11 @@ class DialogueEngine:
             if deadline and deadline != lead.deadline:
                 lead.deadline = deadline
                 updates["deadline"] = deadline
+        if extraction.name:
+            name = normalize_name(extraction.name)
+            if name and name != lead.name:
+                lead.name = name
+                updates["name"] = name
         if extraction.phone:
             phone = normalize_phone(extraction.phone)
             if phone and phone != lead.phone:
@@ -261,6 +475,7 @@ class DialogueEngine:
                 updates["phone"] = phone
         if updates:
             self.store.update_lead(lead.id, **updates)
+            self.store.audit(lead.id, "fields_updated", "system", ",".join(sorted(updates)))
 
     # ------------------------------------------------------------------ side effects: Trello + manager notification
 
@@ -290,7 +505,7 @@ class DialogueEngine:
         self._side_effects_in_progress.add(lead_id)
         try:
             lead = self.store.get_lead(lead_id)
-            if lead is None:
+            if lead is None or lead.status != STATUS_COMPLETED:
                 return
             await self._ensure_card(lead)
             lead = self.store.get_lead(lead_id)
@@ -316,6 +531,7 @@ class DialogueEngine:
             return
         card_url = str(card.get("url") or "") or None
         self.store.update_lead(lead.id, trello_card_id=card_id, trello_card_url=card_url)
+        self.store.audit(lead.id, "card_created", "system", card_id)
         lead.trello_card_id = card_id
         lead.trello_card_url = card_url
 
@@ -337,15 +553,30 @@ class DialogueEngine:
                 self.store.mark_message_synced(message.id)
 
     async def _ensure_notified(self, lead: Lead) -> None:
-        text = format_manager_notification(lead, lead.trello_card_url)
+        if not self.manager_chat_ids:
+            logger.error("MANAGER_CHAT_ID is not configured; manager notification skipped")
+            self.store.audit(lead.id, "notify_skipped", "system", "no manager chats")
+            return
+        chat_id, manager_name = self.store.assign_manager(lead.id, self.manager_chat_ids)
+        if not chat_id:
+            logger.error("Failed to assign manager for lead %s", lead.id)
+            return
+        lead.manager_chat_id = str(chat_id)
+        lead.manager_name = manager_name
+        self.store.audit(lead.id, "manager_assigned", "system", f"{manager_name} chat={chat_id}")
+        text = format_manager_notification(lead, lead.trello_card_url, manager_name)
         try:
-            delivered = await self.notifier.notify_manager(text, lead.trello_card_url)
+            message_id = await self.notifier.send_manager_notification(
+                chat_id, text, lead.trello_card_url, lead.id
+            )
         except Exception as exc:  # noqa: BLE001
             logger.error("Manager notification failed for lead %s: %s", lead.id, type(exc).__name__)
             return
-        if delivered:
+        if message_id:
             self.store.update_lead(lead.id, notified=True)
             lead.notified = True
+            self.store.add_manager_link(chat_id, int(message_id), lead.id)
+            self.store.audit(lead.id, "notified", "system", f"chat={chat_id}")
         else:
             logger.error("Manager notification was not delivered for lead %s", lead.id)
 

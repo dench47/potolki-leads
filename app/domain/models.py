@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 OBJECT_TYPES: tuple[str, ...] = ("квартира", "дом", "офис", "коммерческое", "другое")
-FIELD_ORDER: tuple[str, ...] = ("object_type", "area_m2", "deadline", "phone")
+FIELD_ORDER: tuple[str, ...] = ("object_type", "area_m2", "deadline", "name", "phone")
 
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_COMPLETED = "completed"
@@ -35,6 +35,10 @@ class Lead:
     trello_card_id: str | None = None
     trello_card_url: str | None = None
     notified: bool = False
+    manager_chat_id: str | None = None
+    manager_name: str | None = None
+    manual_mode: bool = False
+    manager_taken_at: str | None = None
 
     def missing_fields(self) -> list[str]:
         return [f for f in FIELD_ORDER if getattr(self, f) in (None, "")]
@@ -51,8 +55,8 @@ class Lead:
 class Message:
     id: int | None
     lead_id: str
-    role: str  # client | bot
-    kind: str  # text | voice | form
+    role: str  # client | bot | manager | system
+    kind: str  # text | voice | form | event
     text: str
     created_at: str
     trello_synced: bool = False

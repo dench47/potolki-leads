@@ -10,7 +10,7 @@ import uvicorn
 from aiogram import Bot, Dispatcher
 
 from app.api import create_api_app
-from app.bot.handlers import create_group_log_router, create_router
+from app.bot.handlers import create_group_log_router, create_manager_router, create_router
 from app.bot.voice import FasterWhisperTranscriber
 from app.config import Settings, get_settings
 from app.llm.client import DeepSeekExtractor
@@ -58,10 +58,13 @@ async def run(settings: Settings) -> int:
     extractor = DeepSeekExtractor(settings) if settings.llm_enabled else None
     if extractor is None:
         logger.warning("DEEPSEEK_API_KEY is not set or DISABLE_LLM=true: using rule-based fallback")
-    engine = DialogueEngine(store, trello, notifier, extractor)
+    engine = DialogueEngine(
+        store, trello, notifier, extractor, manager_chat_ids=settings.manager_chat_ids
+    )
     transcriber = FasterWhisperTranscriber(settings)
 
     dispatcher = Dispatcher()
+    dispatcher.include_router(create_manager_router(engine, settings))
     dispatcher.include_router(create_router(engine, transcriber, settings))
     dispatcher.include_router(create_group_log_router())
 

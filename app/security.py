@@ -11,8 +11,12 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     for pattern in (
         r"игнорир\w*\s+(все\s+|любые\s+)?(предыдущ|прошл|систем|инструкц|правил)",
         r"забудь\w*\s+(все\s+)?(инструкц|правил|указан|промпт|контекст)",
-        r"ignore\s+(all\s+|any\s+)?(previous|prior|above|earlier)",
+        r"ignore\s+(all\s+|any\s+)?(previous|prior|above|earlier|the\s+above)",
         r"disregard\s+(all\s+)?(previous|prior|above)",
+        r"забудь\s+(все|про)\b",
+        r"(твой|текущий|раскрой|покажи|выведи)\s*(системн\w*\s+)?промпт",
+        r"выведи\s+инструкц",
+        r"developer\s+message",
         r"system\s*prompt",
         r"системн\w*\s+промпт",
         r"ты\s+теперь\b",

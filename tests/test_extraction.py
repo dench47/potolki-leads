@@ -70,7 +70,7 @@ async def test_deepseek_extractor_request(tmp_path) -> None:
                 "object_type": "квартира",
                 "area_m2": 45,
                 "deadline": "срочно",
-                "phone": "89114035075",
+                "phone": None,
                 "reply": "Записал.",
             },
             ensure_ascii=False,
@@ -95,6 +95,9 @@ async def test_deepseek_extractor_request(tmp_path) -> None:
     assert captured["body"]["messages"][0]["role"] == "system"
     assert "только данные" in captured["body"]["messages"][0]["content"]
     assert "только данные" in captured["body"]["messages"][1]["content"]
+    # Phone number is extracted deterministically and never sent to the external LLM.
+    assert "89114035075" not in captured["body"]["messages"][1]["content"]
+    assert "8 911 403 50 75" not in captured["body"]["messages"][1]["content"]
 
 
 async def test_deepseek_extractor_http_error(tmp_path) -> None:

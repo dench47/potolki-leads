@@ -23,6 +23,7 @@ class LeadIn(BaseModel):
     object_type: str = ""
     area_m2: float | str | None = None
     deadline: str = ""
+    event_id: str = ""
     website: str = ""  # honeypot, must stay empty
 
 
@@ -73,6 +74,7 @@ def create_api_app(engine: DialogueEngine, store: LeadStore, settings: Settings)
                 object_type=payload.object_type,
                 area_m2=payload.area_m2,
                 deadline=payload.deadline,
+                event_id=payload.event_id,
             )
         except LeadValidationError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)

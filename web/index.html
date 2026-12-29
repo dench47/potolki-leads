@@ -125,15 +125,27 @@
   var formBlock = document.getElementById("formBlock");
   var successBlock = document.getElementById("successBlock");
 
+  var eventId = null;
+  function newEventId() {
+    if (window.crypto && window.crypto.randomUUID) {
+      return window.crypto.randomUUID();
+    }
+    return "web-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     message.textContent = "";
+    if (!eventId) {
+      eventId = newEventId();
+    }
     var payload = {
       name: document.getElementById("name").value.trim(),
       phone: document.getElementById("phone").value.trim(),
       object_type: document.getElementById("object_type").value,
       area_m2: document.getElementById("area_m2").value.trim(),
       deadline: document.getElementById("deadline").value.trim(),
+      event_id: eventId,
       website: document.getElementById("website").value
     };
     if (!payload.name || !payload.phone || !payload.area_m2 || !payload.deadline) {
@@ -152,9 +164,13 @@
       })
       .then(function (result) {
         if (result.status === 200 && result.data && result.data.ok) {
+          eventId = null;
           formBlock.classList.add("hidden");
           successBlock.classList.remove("hidden");
           return;
+        }
+        if (result.status === 422) {
+          eventId = null;
         }
         var error = (result.data && result.data.error) || "Не удалось отправить заявку. Попробуйте ещё раз.";
         message.textContent = error;

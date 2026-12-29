@@ -31,12 +31,14 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
 
     reply = await engine.handle_client_message(lead.id, "в течение месяца")
     assert store.get_lead(lead.id).deadline == "в течение месяца"  # type: ignore[union-attr]
+    assert "как вас зовут" in reply.lower()
     assert "телефон" in reply.lower()
 
-    reply = await engine.handle_client_message(lead.id, "8 911 403-50-75")
+    reply = await engine.handle_client_message(lead.id, "Иван, 8 911 403-50-75")
     final_lead = store.get_lead(lead.id)
     assert final_lead is not None
     assert final_lead.status == STATUS_COMPLETED
+    assert final_lead.name == "Иван"
     assert final_lead.phone == "+7 911 403-50-75"
     assert "Заявка принята" in reply
     assert "+7 911 403-50-75" in reply
@@ -70,7 +72,7 @@ async def test_full_dialog_fallback_creates_card_comments_and_notification(
     assert "Клиент: Квартира" in comments
     assert "Клиент: 45" in comments
     assert "Клиент: в течение месяца" in comments
-    assert "Клиент: 8 911 403-50-75" in comments
+    assert "Клиент: Иван, 8 911 403-50-75" in comments
     assert comments[-1].startswith("Бот: Спасибо, Иван! Заявка принята.")
     assert all(card_id == "card1" for card_id, _ in trello.comments)
 
@@ -129,15 +131,16 @@ async def test_all_fields_in_one_message_with_llm(
                 object_type="квартира",
                 area_m2=50,
                 deadline="срочно",
+                name="Пётр",
                 phone="89114035075",
                 reply="Отлично, всё записал.",
             )
         ]
     )
     engine = DialogueEngine(store, trello, notifier, extractor)
-    lead, _ = await engine.start_new(301, "u301", "Пётр")
+    lead, _ = await engine.start_new(301, "u301")
     reply = await engine.handle_client_message(
-        lead.id, "Квартира 50 кв.м, нужно срочно, тел 8 911 403 50 75"
+        lead.id, "Меня зовут Пётр, квартира 50 кв.м, нужно срочно, тел 8 911 403 50 75"
     )
     saved = store.get_lead(lead.id)
     assert saved is not None
@@ -145,6 +148,7 @@ async def test_all_fields_in_one_message_with_llm(
     assert saved.object_type == "квартира"
     assert saved.area_m2 == 50.0
     assert saved.deadline == "срочно"
+    assert saved.name == "Пётр"
     assert saved.phone == "+7 911 403-50-75"
     assert "Заявка принята" in reply
     assert len(trello.cards) == 1
@@ -252,3 +256,26 @@ async def test_in_progress_lead_is_not_synced(engine: DialogueEngine, store: Lea
     lead, _ = await engine.start_new(404, "u404", "Гость")
     assert store.get_lead(lead.id).status == STATUS_IN_PROGRESS  # type: ignore[union-attr]
     assert store.list_pending_leads() == []
+
+
+async def test_name_is_asked_and_profile_name_is_ignored(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(850, "profile_user", "ИмяИзПрофиля")
+    await engine.handle_client_message(lead.id, "Квартира")
+    await engine.handle_client_message(lead.id, "40")
+    reply = await engine.handle_client_message(lead.id, "до марта")
+    assert reply is not None
+    assert "как вас зовут" in reply.lower()
+    assert store.get_lead(lead.id).name is None  # type: ignore[union-attr]
+
+    reply = await engine.handle_client_message(
+        lead.id, "Это для мамы, её зовут Мария, телефон 89114035075"
+    )
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Мария"
+    assert saved.phone == "+7 911 403-50-75"
+    assert saved.status == STATUS_COMPLETED
+    assert reply is not None and "Спасибо, Мария!" in reply
+    assert "ИмяИзПрофиля" not in reply

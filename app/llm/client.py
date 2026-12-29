@@ -10,10 +10,12 @@ from app.domain.models import Lead, Message
 from app.domain.validation import (
     normalize_area,
     normalize_deadline,
+    normalize_name,
     normalize_phone,
     strict_object,
 )
 from app.llm.base import Extraction, ExtractionError, Extractor, sanitize_bot_reply
+from app.llm.fallback import extract_phone_from_text, strip_phone_candidates
 from app.llm.prompts import SYSTEM_PROMPT, build_user_prompt
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
@@ -33,6 +35,7 @@ def parse_llm_content(content: object) -> Extraction:
         object_type=strict_object(data.get("object_type")),
         area_m2=normalize_area(data.get("area_m2")),
         deadline=normalize_deadline(data.get("deadline")),
+        name=normalize_name(data.get("name")),
         phone=normalize_phone(data.get("phone")),
         reply=sanitize_bot_reply(data.get("reply")),
     )
@@ -47,11 +50,17 @@ class DeepSeekExtractor(Extractor):
         self._transport = transport
 
     async def extract(self, lead: Lead, history: list[Message], text: str) -> Extraction:
+        detected_phone = extract_phone_from_text(text)
+        prompt_text = text
+        if detected_phone:
+            prompt_text = strip_phone_candidates(text).strip(" ,;:-")
+            if not prompt_text:
+                prompt_text = "(клиент назвал только телефон, он скрыт)"
         payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_prompt(lead, history, text)},
+                {"role": "user", "content": build_user_prompt(lead, history, prompt_text)},
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.3,
@@ -81,4 +90,7 @@ class DeepSeekExtractor(Extractor):
             content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise ExtractionError("DeepSeek returned unexpected response shape") from None
-        return parse_llm_content(content)
+        result = parse_llm_content(content)
+        if result.phone is None and detected_phone:
+            result.phone = detected_phone
+        return result

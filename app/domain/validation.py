@@ -12,6 +12,7 @@ _MENTION_RE = re.compile(r"@[A-Za-z0-9_]{2,}")
 _SAFE_TEXT_RE = re.compile(r"[^0-9A-Za-zА-Яа-яЁё\s.,;:!?()+\-/№°']")
 _NAME_RE = re.compile(r"[^A-Za-zА-Яа-яЁё\s\-']")
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
+_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
 
 def sanitize_text(value: object, max_len: int = 80) -> str | None:
@@ -117,3 +118,10 @@ def normalize_username(value: object) -> str | None:
         return None
     s = str(value).strip().lstrip("@")
     return s if USERNAME_RE.fullmatch(s) else None
+
+
+def normalize_event_id(value: object) -> str | None:
+    if not value:
+        return None
+    s = str(value).strip()
+    return s if _EVENT_ID_RE.fullmatch(s) else None
