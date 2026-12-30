@@ -450,6 +450,11 @@ class LeadStore:
             self._conn.execute("UPDATE messages SET trello_synced = 1 WHERE id = ?", (message_id,))
             self._conn.commit()
 
+    def update_message_text(self, message_id: int, text: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE messages SET text = ? WHERE id = ?", (text, message_id))
+            self._conn.commit()
+
     def count_messages(self, lead_id: str) -> int:
         with self._lock:
             row = self._conn.execute(

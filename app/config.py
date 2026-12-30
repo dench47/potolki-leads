@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     whisper_models_dir: str = str(BASE_DIR / "models")
+    use_vosk: bool = True
+    vosk_model_dir: str = str(BASE_DIR / "models" / "vosk-model-small-ru-0.22")
     max_voice_bytes: int = 20 * 1024 * 1024
 
     api_host: str = "127.0.0.1"

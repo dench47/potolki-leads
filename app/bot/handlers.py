@@ -100,9 +100,10 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
             audio_path = voices_dir / f"{uuid.uuid4().hex}.ogg"
             try:
                 await message.bot.download_file(file.file_path, destination=audio_path)
-                transcript = (await transcriber.transcribe(audio_path)).strip()
+                voice_result = await transcriber.transcribe_detailed(audio_path)
             finally:
                 audio_path.unlink(missing_ok=True)
+            transcript = (voice_result.text or "").strip()
             if not transcript:
                 reply = "Не удалось распознать голосовое сообщение. Напишите, пожалуйста, текстом."
             else:
@@ -111,6 +112,7 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
                     transcript,
                     kind="voice",
                     event_id=f"tg:{user.id}:{message.message_id}",
+                    alt_text=voice_result.alt_text,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.error("voice handler error: %s", type(exc).__name__)

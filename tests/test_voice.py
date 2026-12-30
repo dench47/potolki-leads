@@ -70,7 +70,8 @@ async def test_voice_without_phone_asks_again_explicitly(
     reply = await engine.handle_client_message(lead.id, "телефон в 811-455", kind="voice")
     assert reply is not None
     assert "Я услышал" not in reply
-    assert "не расслышал номер телефона" in reply.lower()
+    assert "номер я расслышал неточно" in reply.lower()
+    assert "цифрами" in reply.lower()
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.status == "in_progress"
@@ -88,3 +89,68 @@ async def test_voice_without_phone_asks_again_explicitly(
     assert "Заявка принята" in final_reply
     assert len(trello.cards) == 1
     assert len(notifier.messages) == 1
+
+
+async def test_voice_false_phone_claim_is_dropped(store, trello, notifier) -> None:
+    from app.llm.base import Extraction
+    from app.services.engine import DialogueEngine
+    from tests.helpers import ScriptedExtractor
+
+    extractor = ScriptedExtractor(
+        handler=lambda lead, text: Extraction(
+            name="Пётр Иванов",
+            phone=None,
+            reply=(
+                "Приятно познакомиться, Пётр! Записал номер 911-400-460-86, "
+                "а для какого объекта нужен потолок: квартира, дом или офис?"
+            ),
+        )
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(709, "voice_u3")
+    reply = await engine.handle_client_message(
+        lead.id, "Меня зовут Петр Иванов. Телефон 911-400-460-86.", kind="voice"
+    )
+    assert reply is not None
+    assert "записал номер" not in reply.lower()
+    assert "номер я расслышал неточно" in reply.lower()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Пётр Иванов"
+    assert saved.phone is None
+
+
+async def test_dual_voice_transcript_is_merged_and_saved(store, trello, notifier) -> None:
+    from app.llm.base import Extraction
+    from app.services.engine import DialogueEngine
+    from tests.helpers import ScriptedExtractor
+
+    merged = "Меня зовут Пётр Иванов, телефон +7 911 404-68-86."
+    extractor = ScriptedExtractor(
+        handler=lambda lead, text: Extraction(
+            name="Пётр Иванов",
+            phone="89114046886",
+            reply="Приятно познакомиться, Пётр! Для какого объекта нужен потолок: квартира, дом или офис?",
+            transcript=merged,
+        )
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(710, "voice_u4")
+    reply = await engine.handle_client_message(
+        lead.id,
+        "Меня зовут Петр Иванов. Можно для дипете. Телефон 911-404-460-86.",
+        kind="voice",
+        alt_text="меня зовут петр иванов можно дядя петя телефон девятьсот одиннадцать четыреста четыре шестьдесят восемьдесят шесть",
+    )
+    assert reply == (
+        "Приятно познакомиться, Пётр! Для какого объекта нужен потолок: квартира, дом или офис?"
+    )
+    assert extractor.calls[0]["alt_text"].startswith("меня зовут петр иванов")
+    messages = store.list_messages(lead.id)
+    voice_messages = [m for m in messages if m.kind == "voice"]
+    assert len(voice_messages) == 1
+    assert voice_messages[0].text == merged
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Пётр Иванов"
+    assert saved.phone == "+7 911 404-68-86"

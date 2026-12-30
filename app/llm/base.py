@@ -34,14 +34,28 @@ class Extraction:
     contact_name: str | None = None
     phone: str | None = None
     reply: str | None = None
+    transcript: str | None = None
 
 
 class ExtractionError(Exception):
     pass
 
 
+def sanitize_transcript(value: object) -> str | None:
+    if value is None:
+        return None
+    s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
+    s = _SPACES_RE.sub(" ", s).strip()
+    return s[:1000] if s else None
+
+
 class Extractor:
     async def extract(
-        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+        self,
+        lead: Lead,
+        history: list[Message],
+        text: str,
+        hint: str | None = None,
+        alt_text: str | None = None,
     ) -> Extraction:  # pragma: no cover
         raise NotImplementedError

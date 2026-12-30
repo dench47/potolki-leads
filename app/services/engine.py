@@ -127,6 +127,7 @@ class DialogueEngine:
         text: str,
         kind: str = "text",
         event_id: str | None = None,
+        alt_text: str | None = None,
     ) -> str | None:
         lead = self.store.get_lead(lead_id)
         if lead is None:
@@ -145,7 +146,7 @@ class DialogueEngine:
         is_first_message = self.store.count_messages(lead.id) == 0
         missing_before = lead.missing_fields()
         expected_before = missing_before[0] if missing_before else None
-        self.store.add_message(lead.id, "client", kind, clean_text)
+        client_msg = self.store.add_message(lead.id, "client", kind, clean_text)
         if detect_injection(clean_text):
             logger.warning("Possible prompt injection in lead %s", lead.id)
             self.store.audit(lead.id, "injection_detected", "system", "client message")
@@ -177,13 +178,21 @@ class DialogueEngine:
             hint = "voice"
 
         history = self.store.list_messages(lead.id)
-        extraction = await self._extract(lead, history[:-1], clean_text, hint=hint)
+        extraction = await self._extract(
+            lead, history[:-1], clean_text, hint=hint, alt_text=alt_text
+        )
+        if kind == "voice" and extraction.transcript and client_msg.id is not None:
+            self.store.update_message_text(client_msg.id, extraction.transcript)
         deadline_candidate = (
             normalize_deadline(extraction.deadline) if extraction.deadline else None
         )
         past_deadline = deadline_in_past(clean_text) or bool(
             deadline_candidate and deadline_in_past(deadline_candidate)
         )
+        if alt_text:
+            past_deadline = past_deadline or deadline_in_past(alt_text) or bool(
+                deadline_candidate and deadline_in_past(deadline_candidate)
+            )
         self._apply_extraction(lead, extraction)
         generated = self._clean_llm_reply(lead, extraction.reply)
 
@@ -227,7 +236,7 @@ class DialogueEngine:
                     self.store.audit(
                         lead.id, "name_clarify", "system", f"nickname={candidate}"
                     )
-                    if generated and "?" in generated:
+                    if generated and self._reply_is_request(generated):
                         reply = generated
                     else:
                         lowered_candidate = candidate.lower()
@@ -267,30 +276,14 @@ class DialogueEngine:
             # Another concurrent update completed this lead first.
             return format_confirmation(lead)
 
-        if (
-            kind == "voice"
-            and "phone" in missing_before
-            and lead.phone is None
-            and expected_before in ("name", "phone")
-        ):
-            gen_low = generated.lower()
-            if generated and "?" in generated and any(
-                word in gen_low for word in ("телефон", "номер", "цифр", "продикт", "напиш")
-            ):
-                reply = generated
-            else:
-                reply = (
-                    "В голосовом не расслышал номер телефона. Напишите его цифрами "
-                    "или продиктуйте ещё раз чуть медленнее, пожалуйста."
-                )
-            reply = self._with_greeting_if_needed(reply, is_first_message)
-            self.store.add_message(lead.id, "bot", "text", reply)
-            return reply
-
         if expected_before == "deadline" and lead.deadline is None and past_deadline:
             gen_low = generated.lower()
             past_markers = ("прошл", "позади", "минул", "неактуальн", "уже было", "ушл", "поздн")
-            if generated and "?" in generated and any(word in gen_low for word in past_markers):
+            if (
+                generated
+                and self._reply_is_request(generated)
+                and any(word in gen_low for word in past_markers)
+            ):
                 reply = generated
             else:
                 reply = (
@@ -302,6 +295,11 @@ class DialogueEngine:
             return reply
 
         question = next_question(lead)
+        if kind == "voice" and lead.phone is None and expected_before in ("name", "phone"):
+            question = (
+                "Кажется, номер я расслышал неточно. Напишите его, пожалуйста, цифрами "
+                "или продиктуйте ещё раз чуть медленнее."
+            )
         if expected_before == "deadline" and lead.deadline is None:
             question = (
                 "Уточните, пожалуйста, срок: например, до 25 января, "
@@ -314,7 +312,7 @@ class DialogueEngine:
         ):
             question = "Хорошо! Тогда напишите, пожалуйста, ваше имя или ФИО и телефон для связи."
         if generated:
-            if "?" in generated and self._reply_covers_field(lead, generated):
+            if self._reply_covers_field(lead, generated) and self._reply_is_request(generated):
                 reply = generated
             else:
                 reply = f"{generated} {question}".strip()
@@ -337,7 +335,45 @@ class DialogueEngine:
             )
             self.store.audit(lead.id, "guardrail_violation", "system", "; ".join(violations))
             return ""
+        if self._has_false_claim(lead, base):
+            logger.warning("LLM reply dropped: false claim about saved field for lead %s", lead.id)
+            self.store.audit(lead.id, "llm_false_claim", "system", base[:120])
+            return ""
         return base
+
+    @staticmethod
+    def _has_false_claim(lead: Lead, reply: str) -> bool:
+        low = reply.lower()
+        claim_words = (
+            "записал", "записала", "сохранил", "сохранила", "поправил", "поправила",
+            "исправил", "исправила", "принял", "приняла",
+        )
+        if not any(word in low for word in claim_words):
+            return False
+        checks = (
+            (("номер", "телефон"), lead.phone is not None),
+            (("имя", "заказчик", "контакт"), lead.name is not None or lead.contact_name is not None),
+            (("площад", "метраж", "квадрат"), lead.area_m2 is not None),
+            (("срок",), lead.deadline is not None),
+            (("объект",), lead.object_type is not None),
+        )
+        for keywords, is_filled in checks:
+            if any(keyword in low for keyword in keywords) and not is_filled:
+                return True
+        return False
+
+    @staticmethod
+    def _reply_is_request(reply: str) -> bool:
+        low = reply.lower()
+        if "?" in reply:
+            return True
+        return any(
+            word in low
+            for word in (
+                "напишите", "укажите", "оставьте", "продиктуйте", "сообщите", "скажите",
+                "подскажите", "назовите", "давайте",
+            )
+        )
 
     @staticmethod
     def _reply_covers_field(lead: Lead, reply: str) -> bool:
@@ -682,11 +718,18 @@ class DialogueEngine:
     # ------------------------------------------------------------------ extraction
 
     async def _extract(
-        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+        self,
+        lead: Lead,
+        history: list[Message],
+        text: str,
+        hint: str | None = None,
+        alt_text: str | None = None,
     ) -> Extraction:
         if self.extractor is not None:
             try:
-                return await self.extractor.extract(lead, history, text, hint=hint)
+                return await self.extractor.extract(
+                    lead, history, text, hint=hint, alt_text=alt_text
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "LLM extraction failed for lead %s: %s; using rule fallback",

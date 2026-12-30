@@ -15,7 +15,13 @@ from app.domain.validation import (
     normalize_phone,
     strict_object,
 )
-from app.llm.base import Extraction, ExtractionError, Extractor, sanitize_bot_reply
+from app.llm.base import (
+    Extraction,
+    ExtractionError,
+    Extractor,
+    sanitize_bot_reply,
+    sanitize_transcript,
+)
 from app.llm.fallback import extract_phone_from_text, strip_phone_candidates
 from app.llm.prompts import SYSTEM_PROMPT, build_user_prompt
 
@@ -40,6 +46,7 @@ def parse_llm_content(content: object) -> Extraction:
         contact_name=normalize_contact_name(data.get("contact_name")),
         phone=normalize_phone(data.get("phone")),
         reply=sanitize_bot_reply(data.get("reply")),
+        transcript=sanitize_transcript(data.get("transcript")),
     )
 
 
@@ -52,14 +59,26 @@ class DeepSeekExtractor(Extractor):
         self._transport = transport
 
     async def extract(
-        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+        self,
+        lead: Lead,
+        history: list[Message],
+        text: str,
+        hint: str | None = None,
+        alt_text: str | None = None,
     ) -> Extraction:
-        detected_phone = extract_phone_from_text(text)
+        # For voice we deliberately keep both transcripts unmasked: Vosk writes dictated
+        # digits as words and the LLM needs them to build an accurate phone and transcript.
+        detected_phone = None if alt_text else extract_phone_from_text(text)
         prompt_text = text
+        alt_for_prompt = alt_text
         if detected_phone:
             prompt_text = strip_phone_candidates(text).strip(" ,;:-")
+            if alt_for_prompt:
+                alt_for_prompt = strip_phone_candidates(alt_for_prompt).strip(" ,;:-")
             if not prompt_text:
-                prompt_text = "(клиент назвал только телефон, он скрыт)"
+                prompt_text = "(клиент назвал телефон, цифры скрыты)"
+            if alt_text and not alt_for_prompt:
+                alt_for_prompt = "(вариант с телефоном, цифры скрыты)"
         payload = {
             "model": self.model,
             "messages": [
@@ -67,7 +86,12 @@ class DeepSeekExtractor(Extractor):
                 {
                     "role": "user",
                     "content": build_user_prompt(
-                        lead, history, prompt_text, hint, detected_phone=bool(detected_phone)
+                        lead,
+                        history,
+                        prompt_text,
+                        hint,
+                        detected_phone=bool(detected_phone),
+                        alt_text=alt_for_prompt,
                     ),
                 },
             ],

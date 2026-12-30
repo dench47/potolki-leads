@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher
 
 from app.api import create_api_app
 from app.bot.handlers import create_group_log_router, create_manager_router, create_router
-from app.bot.voice import FasterWhisperTranscriber
+from app.bot.voice import CombinedTranscriber
 from app.config import Settings, get_settings
 from app.llm.client import DeepSeekExtractor
 from app.notify import TelegramNotifier
@@ -61,7 +61,7 @@ async def run(settings: Settings) -> int:
     engine = DialogueEngine(
         store, trello, notifier, extractor, manager_chat_ids=settings.manager_chat_ids
     )
-    transcriber = FasterWhisperTranscriber(settings)
+    transcriber = CombinedTranscriber(settings)
 
     dispatcher = Dispatcher()
     dispatcher.include_router(create_manager_router(engine, settings))

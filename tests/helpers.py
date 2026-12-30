@@ -125,9 +125,16 @@ class ScriptedExtractor(Extractor):
         self.calls: list[dict[str, Any]] = []
 
     async def extract(
-        self, lead: Lead, history: list[Message], text: str, hint: str | None = None
+        self,
+        lead: Lead,
+        history: list[Message],
+        text: str,
+        hint: str | None = None,
+        alt_text: str | None = None,
     ) -> Extraction:
-        self.calls.append({"lead": lead, "history": list(history), "text": text, "hint": hint})
+        self.calls.append(
+            {"lead": lead, "history": list(history), "text": text, "hint": hint, "alt_text": alt_text}
+        )
         if self.handler is not None:
             result = self.handler(lead, text)
         elif self.results:
