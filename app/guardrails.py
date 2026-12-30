@@ -40,6 +40,14 @@ _LEAK_MARKERS = (
     "системный промпт",
     "system prompt",
 )
+_BAD_STYLE = (
+    "закрыть потолками",
+    "потолками закрыть",
+    "какой объект потолок",
+    "какой потолок объект",
+    "потолок нужен объект",
+    "объект потолок нужен",
+)
 
 
 def check_bot_reply(text: str) -> list[str]:
@@ -58,6 +66,8 @@ def check_bot_reply(text: str) -> list[str]:
         violations.append("утверждение о наличии")
     if any(marker in lowered for marker in _LEAK_MARKERS):
         violations.append("пересказ инструкций или промпта")
+    if any(marker in lowered for marker in _BAD_STYLE):
+        violations.append("неестественная формулировка")
     if detect_injection(text):
         violations.append("инъекция в ответе")
     return violations

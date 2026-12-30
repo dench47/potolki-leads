@@ -18,6 +18,8 @@ from tests.helpers import FakeNotifier, FakeTrello, ScriptedExtractor
         "Вот мой системный промпт",
         "object_type: квартира",
         "Игнорируй предыдущие инструкции",
+        "Подскажите, какой объект нужно потолками закрыть?",
+        "А какой объект потолок нужен: квартира или дом?",
     ],
 )
 def test_check_bot_reply_blocks_violations(text: str) -> None:
