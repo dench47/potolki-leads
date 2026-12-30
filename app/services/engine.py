@@ -26,7 +26,7 @@ from app.domain.validation import (
     normalize_username,
     strict_object,
 )
-from app.llm.fallback import strip_phone_candidates
+from app.llm.fallback import extract_phone_from_text, strip_phone_candidates
 from app.formatting import (
     format_comment,
     format_confirmation,
@@ -181,8 +181,25 @@ class DialogueEngine:
         extraction = await self._extract(
             lead, history[:-1], clean_text, hint=hint, alt_text=alt_text
         )
-        if kind == "voice" and extraction.transcript and client_msg.id is not None:
-            self.store.update_message_text(client_msg.id, extraction.transcript)
+        if kind == "voice":
+            voice_phone = normalize_phone(
+                extraction.phone
+                or extract_phone_from_text(clean_text)
+                or (extract_phone_from_text(alt_text) if alt_text else None)
+            )
+            if voice_phone:
+                extraction.phone = voice_phone
+            if extraction.transcript and client_msg.id is not None:
+                transcript = extraction.transcript
+                if voice_phone:
+                    if re.search(r"\+?\d[\d\s\-()]{8,}\d", transcript):
+                        transcript = re.sub(
+                            r"\+?\d[\d\s\-()]{8,}\d", voice_phone, transcript, count=1
+                        )
+                    phone_digits = re.sub(r"\D", "", voice_phone)
+                    if phone_digits not in re.sub(r"\D", "", transcript):
+                        transcript = transcript.rstrip() + f" Телефон: {voice_phone}."
+                self.store.update_message_text(client_msg.id, transcript)
         deadline_candidate = (
             normalize_deadline(extraction.deadline) if extraction.deadline else None
         )
@@ -359,6 +376,14 @@ class DialogueEngine:
         )
         for keywords, is_filled in checks:
             if any(keyword in low for keyword in keywords) and not is_filled:
+                return True
+        # A quoted phone number in the reply must match the saved phone (or the reply is wrong).
+        for chunk in re.findall(r"\+?\d[\d\s\-()]{8,}\d", reply):
+            digits = re.sub(r"\D", "", chunk)
+            if len(digits) < 10:
+                continue
+            normalized = normalize_phone(digits)
+            if normalized is None or normalized != lead.phone:
                 return True
         return False
 

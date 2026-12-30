@@ -66,9 +66,9 @@ class DeepSeekExtractor(Extractor):
         hint: str | None = None,
         alt_text: str | None = None,
     ) -> Extraction:
-        # For voice we deliberately keep both transcripts unmasked: Vosk writes dictated
-        # digits as words and the LLM needs them to build an accurate phone and transcript.
-        detected_phone = None if alt_text else extract_phone_from_text(text)
+        detected_phone = extract_phone_from_text(text) or (
+            extract_phone_from_text(alt_text) if alt_text else None
+        )
         prompt_text = text
         alt_for_prompt = alt_text
         if detected_phone:
@@ -124,6 +124,10 @@ class DeepSeekExtractor(Extractor):
         except (ValueError, KeyError, IndexError, TypeError):
             raise ExtractionError("DeepSeek returned unexpected response shape") from None
         result = parse_llm_content(content)
-        if result.phone is None and detected_phone:
-            result.phone = detected_phone
+        if result.phone is None:
+            result.phone = (
+                detected_phone
+                or extract_phone_from_text(text)
+                or (extract_phone_from_text(alt_text) if alt_text else None)
+            )
         return result

@@ -52,6 +52,112 @@ _NOT_CONTACT_RE = re.compile(
 )
 
 
+_RU_NUM_WORDS: dict[str, tuple[str, int]] = {
+    "ноль": ("zero", 0),
+    "один": ("unit", 1),
+    "одна": ("unit", 1),
+    "два": ("unit", 2),
+    "две": ("unit", 2),
+    "три": ("unit", 3),
+    "четыре": ("unit", 4),
+    "пять": ("unit", 5),
+    "шесть": ("unit", 6),
+    "семь": ("unit", 7),
+    "восемь": ("unit", 8),
+    "девять": ("unit", 9),
+    "десять": ("teen", 10),
+    "одиннадцать": ("teen", 11),
+    "двенадцать": ("teen", 12),
+    "тринадцать": ("teen", 13),
+    "четырнадцать": ("teen", 14),
+    "пятнадцать": ("teen", 15),
+    "шестнадцать": ("teen", 16),
+    "семнадцать": ("teen", 17),
+    "восемнадцать": ("teen", 18),
+    "девятнадцать": ("teen", 19),
+    "двадцать": ("tens", 20),
+    "тридцать": ("tens", 30),
+    "сорок": ("tens", 40),
+    "пятьдесят": ("tens", 50),
+    "шестьдесят": ("tens", 60),
+    "семьдесят": ("tens", 70),
+    "восемьдесят": ("tens", 80),
+    "девяносто": ("tens", 90),
+    "сто": ("hund", 100),
+    "двести": ("hund", 200),
+    "триста": ("hund", 300),
+    "четыреста": ("hund", 400),
+    "пятьсот": ("hund", 500),
+    "шестьсот": ("hund", 600),
+    "семьсот": ("hund", 700),
+    "восемьсот": ("hund", 800),
+    "девятьсот": ("hund", 900),
+}
+
+
+def _number_tokens_to_digits(tokens: list[tuple[str, int]]) -> str:
+    groups: list[int] = []
+    current = 0
+    for kind, num in tokens:
+        if kind == "zero":
+            if current:
+                groups.append(current)
+                current = 0
+            groups.append(0)
+            continue
+        if kind == "hund":
+            if current:
+                groups.append(current)
+            current = num
+        elif kind in ("tens", "teen"):
+            if current == 0:
+                current = num
+            elif current >= 100 and current % 100 == 0:
+                current += num
+            elif 10 <= current <= 90 and current % 10 == 0 and kind == "tens":
+                groups.append(current)
+                current = num
+            else:
+                groups.append(current)
+                current = num
+        else:  # unit
+            if current == 0:
+                current = num
+            elif current % 10 == 0:
+                current += num
+            else:
+                groups.append(current)
+                current = num
+    if current:
+        groups.append(current)
+    return "".join(str(group) for group in groups)
+
+
+def extract_phone_from_words(text: str) -> str | None:
+    """Convert dictated Russian number words into a valid phone, e.g.
+    'девятьсот одиннадцать четыреста три шестьдесят семьдесят шесть' -> +7 911 403-60-76.
+    """
+    if not text:
+        return None
+    tokens: list[tuple[str, int]] = []
+    for word in re.findall(r"[а-яе]+", text.lower().replace("ё", "е")):
+        if word in _RU_NUM_WORDS:
+            tokens.append(_RU_NUM_WORDS[word])
+        else:
+            if tokens:
+                digits = _number_tokens_to_digits(tokens)
+                if len(digits) in (10, 11):
+                    phone = normalize_phone(digits)
+                    if phone:
+                        return phone
+                tokens = []
+    if tokens:
+        digits = _number_tokens_to_digits(tokens)
+        if len(digits) in (10, 11):
+            return normalize_phone(digits)
+    return None
+
+
 def extract_phone_from_text(text: str) -> str | None:
     for match in _PHONE_CANDIDATE_RE.finditer(text):
         digits = re.sub(r"\D", "", match.group(0))
@@ -59,7 +165,7 @@ def extract_phone_from_text(text: str) -> str | None:
             phone = normalize_phone(digits)
             if phone:
                 return phone
-    return None
+    return extract_phone_from_words(text)
 
 
 def strip_phone_candidates(text: str) -> str:
