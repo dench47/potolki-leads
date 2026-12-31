@@ -263,6 +263,46 @@ async def test_comment_failure_is_retried(
     assert store.list_unsynced_messages(lead.id) == []
 
 
+async def test_phone_is_recovered_from_previous_messages(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(860, "u860")
+    store.add_message(
+        lead.id,
+        "client",
+        "voice",
+        "Меня зовут Петр Иванов, телефон девятьсот одиннадцать четыреста три шестьдесят семьдесят шесть.",
+    )
+    reply = await engine.handle_client_message(
+        lead.id, "Я уже дал номер в предыдущем сообщении, смотри выше"
+    )
+    assert reply is not None
+    assert "вижу в переписке выше" in reply.lower()
+    assert "+7 911 403-60-76" in reply
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.phone == "+7 911 403-60-76"
+    assert not saved.is_complete()
+    audit_actions = [entry["action"] for entry in store.list_audit(lead.id)]
+    assert "history_recovered" in audit_actions
+
+
+async def test_phone_history_recovery_ignores_invalid_and_picks_latest(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(861, "u861")
+    store.add_message(lead.id, "client", "voice", "Телефон 911-400-460-86.")
+    store.add_message(
+        lead.id, "client", "voice", "Нет, телефон не такой: девятьсот одиннадцать четыреста три шестьдесят семьдесят шесть."
+    )
+    reply = await engine.handle_client_message(lead.id, "уже давал телефон выше")
+    assert reply is not None
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.phone == "+7 911 403-60-76"
+    assert "+7 911 403-60-76" in reply
+
+
 async def test_llm_full_human_reply_with_question_is_used_without_duplication(
     store: LeadStore, trello: FakeTrello, notifier: FakeNotifier
 ) -> None:

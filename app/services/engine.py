@@ -43,6 +43,14 @@ from app.trello.client import TrelloClient
 
 logger = logging.getLogger(__name__)
 
+_BACKREF_RE = re.compile(
+    r"(уже\s+(дал|дала|давал|давала|говорил|говорила|писал|писала|сказал|сказала|отправлял|"
+    r"отправляла|называл|называла|указывал|указывала)|смотри\s+выше|см\.?\s*выше|"
+    r"выше\s+(писал|писала|говорил|говорила|сказал|сказала)|в\s+предыдущ\w*|до\s+этого|"
+    r"ранее\s+(говорил|писала|писал|давал)|я\s+же\s+(говорил|писала|писал|давал|сказал))",
+    re.IGNORECASE,
+)
+
 
 class LeadValidationError(ValueError):
     pass
@@ -178,6 +186,17 @@ class DialogueEngine:
             hint = "voice"
 
         history = self.store.list_messages(lead.id)
+        previous_client = [m for m in history[:-1] if m.role == "client"]
+        back_reference = bool(_BACKREF_RE.search(clean_text)) or (
+            bool(_BACKREF_RE.search(alt_text)) if alt_text else False
+        )
+        recovered = self._recover_from_history(lead, previous_client, back_reference)
+        if recovered:
+            self.store.audit(
+                lead.id, "history_recovered", "system", ",".join(sorted(recovered))
+            )
+        if back_reference and hint is None:
+            hint = "back_reference"
         extraction = await self._extract(
             lead, history[:-1], clean_text, hint=hint, alt_text=alt_text
         )
@@ -215,7 +234,7 @@ class DialogueEngine:
 
         # If the client gave a nickname or role instead of a real customer name,
         # clarify once with mild humor; accept it as contact_name meanwhile.
-        if expected_before == "name" and lead.name is None:
+        if expected_before == "name" and lead.name is None and not back_reference:
             candidate = extraction.contact_name or lead.contact_name
             if not candidate and not detect_injection(clean_text) and not (
                 extraction.object_type or extraction.area_m2 is not None or extraction.deadline
@@ -283,9 +302,13 @@ class DialogueEngine:
                     lead.name = accepted
                     self.store.audit(lead.id, "name_clarify_accepted", "system", accepted)
 
+        history_ack = self._history_ack(lead, recovered, back_reference)
+
         if lead.is_complete():
             if self.store.try_mark_completed(lead.id):
                 reply = format_confirmation(lead)
+                if history_ack:
+                    reply = f"{history_ack} {reply}"
                 self.store.add_message(lead.id, "bot", "text", reply)
                 self.store.audit(lead.id, "lead_completed", "system", f"source={lead.source}")
                 await self._kick_side_effects(lead.id)
@@ -335,9 +358,88 @@ class DialogueEngine:
                 reply = f"{generated} {question}".strip()
         else:
             reply = question
+        if history_ack:
+            reply = f"{history_ack} {reply}".strip()
         reply = self._with_greeting_if_needed(reply, is_first_message)
         self.store.add_message(lead.id, "bot", "text", reply)
         return reply
+
+    def _recover_from_history(
+        self, lead: Lead, previous_client: list[Message], back_reference: bool
+    ) -> dict[str, str]:
+        """Re-read earlier client messages (text and voice transcripts) to recover missing fields."""
+        recovered: dict[str, str] = {}
+        if lead.phone is None:
+            for message in reversed(previous_client):
+                phone = extract_phone_from_text(message.text)
+                if phone:
+                    recovered["phone"] = phone
+                    break
+        if back_reference:
+            field_order = ("name", "contact_name", "object_type", "area_m2", "deadline")
+            for field in field_order:
+                if getattr(lead, field) not in (None, "") or field in recovered:
+                    continue
+                for message in reversed(previous_client):
+                    extracted = rule_extract(lead, message.text)
+                    value = getattr(extracted, field, None)
+                    if value:
+                        recovered[field] = str(value)
+                        break
+        updates: dict[str, object] = {}
+        if "phone" in recovered:
+            phone = normalize_phone(recovered["phone"])
+            if phone and phone != lead.phone:
+                lead.phone = phone
+                updates["phone"] = phone
+            else:
+                recovered.pop("phone", None)
+        for field in ("name", "contact_name", "object_type", "area_m2", "deadline"):
+            if field not in recovered:
+                continue
+            if field == "name":
+                value = normalize_customer_name(recovered[field])
+            elif field == "contact_name":
+                value = normalize_contact_name(recovered[field])
+            elif field == "object_type":
+                value = strict_object(recovered[field])
+            elif field == "area_m2":
+                value = normalize_area(recovered[field])
+            else:
+                value = normalize_deadline(recovered[field])
+                if value and deadline_in_past(value):
+                    value = None
+            if value is None or getattr(lead, field) == value:
+                recovered.pop(field, None)
+                continue
+            setattr(lead, field, value)
+            updates[field] = value
+        if updates:
+            self.store.update_lead(lead.id, **updates)
+        return recovered
+
+    @staticmethod
+    def _history_ack(lead: Lead, recovered: dict[str, str], back_reference: bool) -> str:
+        if not recovered:
+            if back_reference:
+                return "Да, вижу, вы уже писали это выше."
+            return ""
+        parts: list[str] = []
+        if "phone" in recovered and lead.phone:
+            parts.append(f"номер {lead.phone}")
+        if "name" in recovered and lead.name:
+            parts.append(f"заказчик {lead.name}")
+        if "contact_name" in recovered and lead.contact_name:
+            parts.append(f"контакт {lead.contact_name}")
+        if "object_type" in recovered and lead.object_type:
+            parts.append(f"объект {lead.object_type}")
+        if "area_m2" in recovered and lead.area_m2 is not None:
+            parts.append(f"метраж {lead.area_m2:g} м²")
+        if "deadline" in recovered and lead.deadline:
+            parts.append(f"срок {lead.deadline}")
+        if not parts:
+            return "Да, вижу, вы уже писали это выше."
+        return "Да, вижу в переписке выше: " + ", ".join(parts) + "."
 
     def _clean_llm_reply(self, lead: Lead, raw_reply: str | None) -> str:
         base = sanitize_bot_reply(raw_reply) or ""

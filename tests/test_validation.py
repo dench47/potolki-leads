@@ -29,13 +29,30 @@ from app.security import detect_injection
         ("89114035075", "+7 911 403-50-75"),
         ("9114035075", "+7 911 403-50-75"),
         ("+7 (911) 403-50-75", "+7 911 403-50-75"),
+        ("+7 495 123-45-67", "+7 495 123-45-67"),  # Moscow city code
+        ("8 812 123-45-67", "+7 812 123-45-67"),  # Saint Petersburg city code
+        ("8 800 555-35-35", "+7 800 555-35-35"),  # toll-free
     ],
 )
 def test_normalize_phone(raw: str, expected: str) -> None:
     assert normalize_phone(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", None, "12345", "123456789012345", "abc", "+1 911 403-50-75"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        None,
+        "12345",
+        "123456789012345",
+        "abc",
+        "+1 911 403-50-75",
+        "91140046086",  # 11 digits starting with 9 is not a valid Russian number
+        "1234567890",  # invalid operator/city code
+        "+7 000 000-00-00",
+        "91140350",  # too short
+    ],
+)
 def test_normalize_phone_invalid(raw) -> None:
     assert normalize_phone(raw) is None
 

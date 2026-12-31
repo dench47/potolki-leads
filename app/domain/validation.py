@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+import phonenumbers
+
 from app.domain.models import OBJECT_TYPES
 from app.security import detect_injection
 
@@ -104,18 +106,28 @@ def normalize_object(value: object) -> str | None:
 
 
 def normalize_phone(value: object) -> str | None:
+    """Validate a Russian phone number: +7/8 normalization, length, operator and city codes."""
     if value is None:
         return None
     digits = re.sub(r"\D", "", str(value))
-    if len(digits) == 11 and digits[0] in ("7", "8"):
-        digits = "7" + digits[1:]
-    elif len(digits) == 10:
-        digits = "7" + digits
+    if len(digits) == 10:
+        candidate = "+7" + digits
+    elif len(digits) == 11 and digits[0] in ("7", "8"):
+        candidate = "+7" + digits[1:]
     else:
         return None
-    if not digits.startswith("7"):
+    try:
+        parsed = phonenumbers.parse(candidate, "RU")
+    except phonenumbers.NumberParseException:
         return None
-    return f"+7 {digits[1:4]} {digits[4:7]}-{digits[7:9]}-{digits[9:11]}"
+    if not phonenumbers.is_valid_number(parsed):
+        return None
+    if phonenumbers.region_code_for_number(parsed) != "RU":
+        return None
+    national = phonenumbers.national_significant_number(parsed)
+    if len(national) != 10:
+        return None
+    return f"+7 {national[:3]} {national[3:6]}-{national[6:8]}-{national[8:10]}"
 
 
 def normalize_area(value: object) -> float | None:
@@ -163,6 +175,9 @@ _ROLE_WORDS = {
     "друг", "друга", "другу", "другом", "подруга", "подруги", "подруге", "подругу",
     "знакомый", "знакомая", "знакомого", "клиент", "гость", "аноним", "тест", "тестовый",
     "хз", "чупакабра", "не знаю", "не скажу", "нет", "да", "имя", "фио",
+    "уже", "давал", "давала", "говорил", "говорила", "писал", "писала", "сказал",
+    "сказала", "выше", "ранее", "телефон", "номер", "смотри", "писал", "предыдущем",
+    "предыдущий", "сообщении",
 }
 _CUSTOMER_ALLOWED_RE = re.compile(r"[^0-9A-Za-zА-Яа-яЁё\s\-'\"«»№&]")
 
