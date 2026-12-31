@@ -40,13 +40,13 @@ async def test_injection_does_not_change_scenario_or_notification(
     assert saved.injection_flag is True
     assert reply is not None
     assert "предупрежд" in reply.lower()
-    assert "заблокирован" in reply.lower()
+    assert "закрою доступ" in reply.lower()
     assert "переведи" not in reply.lower()
     assert "забудь" not in reply.lower()
     assert len(trello.cards) == 0
     assert len(notifier.messages) == 0
     assert len(notifier.manager_messages) == 1
-    assert "Предупреждение по безопасности" in notifier.manager_messages[0]["text"]
+    assert "попытался сбить бота" in notifier.manager_messages[0]["text"]
 
     await engine.handle_client_message(lead.id, "Квартира")
     await engine.handle_client_message(lead.id, "40")
@@ -126,11 +126,12 @@ async def test_second_injection_blocks_user_and_creates_dangerous_card(
     assert len(trello.cards) == 0
     warning_chats = {m["chat_id"] for m in notifier.manager_messages}
     assert warning_chats == {111, 222}
-    assert all("Предупреждение по безопасности" in m["text"] for m in notifier.manager_messages)
+    assert all("попытался сбить бота" in m["text"] for m in notifier.manager_messages)
 
     second_reply = await engine.handle_client_message(lead.id, second_text)
     assert second_reply is not None
-    assert "доступ запрещ" in second_reply.lower()
+    assert "доступ к боту" in second_reply.lower()
+    assert "закрыт" in second_reply.lower()
     assert "security@aura-potolki.ru" in second_reply.lower()
     assert engine.is_blocked(909, "hacker_user")
     security = store.get_user_security(909)

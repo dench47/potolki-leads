@@ -1109,11 +1109,9 @@ class DialogueEngine:
         uname = f"@{lead.telegram_username}" if lead.telegram_username else "без username"
         snippet = re.sub(r"\s+", " ", clean_text).strip()[:120]
         text = (
-            f"Предупреждение по безопасности: клиент {uname} "
-            f"(Telegram ID {lead.telegram_user_id or '?'}) отправил сообщение "
-            "с попыткой промпт-инъекции.\n"
-            f"Фрагмент: {snippet}\n"
-            "Клиенту выдано первое предупреждение. При повторной попытке аккаунт будет заблокирован."
+            f"Клиент {uname} (Telegram ID {lead.telegram_user_id or '?'}) попытался сбить бота, "
+            f"прислал сообщение с инъекцией:\n«{snippet}»\n"
+            "Первое предупреждение клиенту отправлено. Повторит ещё раз, аккаунт уйдёт в блок."
         )
         for chat_id in self.manager_chat_ids:
             try:
@@ -1135,9 +1133,9 @@ class DialogueEngine:
         card_part = lead.trello_card_url or "создаётся"
         text = (
             f"Аккаунт заблокирован: {uname} (Telegram ID {user_id or '?'}).\n"
-            "Причина: повторная попытка промпт-инъекции или взлома.\n"
-            f"Карточка Trello: {card_part}\n"
-            "Контакт помечен как ОПАСНЫЙ КОНТАКТ, бот для него отключён."
+            "Причина: повторная попытка взлома бота.\n"
+            f"Карточка: {card_part}, помечена как ОПАСНЫЙ КОНТАКТ.\n"
+            "Бот для этого пользователя отключён."
         )
         all_sent = True
         for chat_id in self.manager_chat_ids:
