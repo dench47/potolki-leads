@@ -417,3 +417,15 @@ def deadline_in_past(value: object, today: "date | None" = None) -> bool:
     today = today or date.today()
     parsed = parse_deadline_date(value, today)
     return bool(parsed is not None and parsed < today)
+
+
+MAX_DEADLINE_YEARS = 5
+
+
+def deadline_too_far(value: object, today: "date | None" = None) -> bool:
+    """True if a concrete deadline date is absurdly far in the future."""
+    from datetime import date
+
+    today = today or date.today()
+    parsed = parse_deadline_date(value, today)
+    return bool(parsed is not None and parsed.year > today.year + MAX_DEADLINE_YEARS)

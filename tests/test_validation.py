@@ -6,6 +6,7 @@ from datetime import date
 
 from app.domain.validation import (
     deadline_in_past,
+    deadline_too_far,
     describe_phone_problem,
     normalize_area,
     normalize_contact_name,
@@ -117,6 +118,9 @@ def test_deadline_dates_and_past_detection() -> None:
     assert deadline_in_past("25.01.2027", date(2026, 12, 30)) is False
     assert deadline_in_past("25.01", date(2026, 12, 30)) is False
     assert deadline_in_past("срочно", date(2026, 12, 30)) is False
+    assert deadline_too_far("29.12.2064", date(2026, 12, 31)) is True
+    assert deadline_too_far("29.12.2031", date(2026, 12, 31)) is False
+    assert deadline_too_far("в течение месяца", date(2026, 12, 31)) is False
 
 
 def test_normalize_name_and_username() -> None:

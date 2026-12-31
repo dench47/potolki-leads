@@ -298,6 +298,27 @@ async def test_nickname_contact_does_not_become_customer_after_profanity(
     assert reply is not None
 
 
+async def test_absurdly_far_deadline_is_rejected(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(865, "u865")
+    await engine.handle_client_message(lead.id, "Иван, 89114035075")
+    await engine.handle_client_message(lead.id, "Квартира")
+    await engine.handle_client_message(lead.id, "45")
+    reply = await engine.handle_client_message(lead.id, "29.12.2064")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.deadline is None
+    assert saved.status == "in_progress"
+    assert reply is not None
+    assert "далёк" in reply.lower() or "далек" in reply.lower() or "слишком" in reply.lower()
+    await engine.handle_client_message(lead.id, "в течение месяца")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.status == "completed"
+    assert saved.deadline == "в течение месяца"
+
+
 async def test_echoed_contact_nickname_not_accepted_as_name_on_phone_message(
     store: LeadStore, trello, notifier
 ) -> None:

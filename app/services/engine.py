@@ -17,6 +17,7 @@ from app.domain.models import (
 from app.domain.validation import (
     contains_profanity,
     deadline_in_past,
+    deadline_too_far,
     describe_phone_problem,
     normalize_area,
     normalize_contact_name,
@@ -241,6 +242,11 @@ class DialogueEngine:
             past_deadline = past_deadline or deadline_in_past(alt_text) or bool(
                 deadline_candidate and deadline_in_past(deadline_candidate)
             )
+        far_deadline = deadline_too_far(clean_text) or bool(
+            deadline_candidate and deadline_too_far(deadline_candidate)
+        )
+        if alt_text:
+            far_deadline = far_deadline or deadline_too_far(alt_text)
         # The model sometimes echoes the saved contact nickname back as the customer name
         # on later messages (e.g. a phone-only message). Only accept it when the client
         # actually mentioned it in the current message.
@@ -385,6 +391,26 @@ class DialogueEngine:
                 reply = (
                     "Смотрю, эта дата уже прошла. На какой срок тогда ориентируемся? "
                     "Например, до конца января или в течение пары месяцев."
+                )
+            reply = self._with_greeting_if_needed(reply, is_first_message)
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return reply
+
+        if expected_before == "deadline" and lead.deadline is None and far_deadline:
+            gen_low = generated.lower()
+            far_markers = ("далёк", "далек", "далеко", "слишком", "нереальн", "ближайш", "реальн")
+            if (
+                generated
+                and self._reply_is_request(generated)
+                and any(word in gen_low for word in far_markers)
+            ):
+                reply = generated
+            else:
+                shown = deadline_candidate or "этот срок"
+                reply = (
+                    f"{shown} - слишком далёкий срок, такую дату не запишу. "
+                    "Уточните, пожалуйста, реальный срок: например, до конца января "
+                    "или в течение пары месяцев."
                 )
             reply = self._with_greeting_if_needed(reply, is_first_message)
             self.store.add_message(lead.id, "bot", "text", reply)
@@ -635,6 +661,8 @@ class DialogueEngine:
             errors.append("Укажите срок")
         elif deadline_in_past(norm_deadline):
             errors.append("Укажите будущий срок")
+        elif deadline_too_far(norm_deadline):
+            errors.append("Укажите реальный срок")
         if errors:
             raise LeadValidationError("; ".join(errors))
 
@@ -942,7 +970,12 @@ class DialogueEngine:
                 updates["area_m2"] = area
         if extraction.deadline:
             deadline = normalize_deadline(extraction.deadline)
-            if deadline and not deadline_in_past(deadline) and deadline != lead.deadline:
+            if (
+                deadline
+                and not deadline_in_past(deadline)
+                and not deadline_too_far(deadline)
+                and deadline != lead.deadline
+            ):
                 lead.deadline = deadline
                 updates["deadline"] = deadline
         if extraction.name:
