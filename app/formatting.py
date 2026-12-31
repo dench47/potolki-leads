@@ -55,6 +55,20 @@ def format_card_title(lead: Lead) -> str:
         or lead.phone
         or "клиент"
     )
+    if lead.blocked_flag:
+        if lead.name and lead.telegram_username:
+            who = f"{lead.name} (@{lead.telegram_username})"
+        elif lead.name:
+            who = lead.name
+        elif lead.telegram_username:
+            who = f"@{lead.telegram_username}"
+        elif lead.phone:
+            who = lead.phone
+        elif lead.telegram_user_id:
+            who = f"id {lead.telegram_user_id}"
+        else:
+            who = "неизвестный"
+        return f"ОПАСНЫЙ КОНТАКТ: {who}"[:120]
     tail: list[str] = []
     if lead.object_type:
         tail.append(lead.object_type)
@@ -67,11 +81,22 @@ def format_card_title(lead: Lead) -> str:
 
 
 def format_card_description(lead: Lead) -> str:
-    lines = [f"Источник: {lead.source_label}"]
+    lines: list[str] = []
+    if lead.blocked_flag:
+        lines.extend(
+            [
+                "ВНИМАНИЕ: ОПАСНЫЙ КОНТАКТ",
+                "Причина: повторная попытка промпт-инъекции или взлома. Пользователь заблокирован.",
+                "",
+            ]
+        )
+    lines.append(f"Источник: {lead.source_label}")
     lines.extend(_contact_lines(lead))
     lines.append(f"Телефон: {lead.phone or 'не указан'}")
     if lead.telegram_username:
         lines.append(f"Telegram: @{lead.telegram_username}")
+    elif lead.blocked_flag and lead.telegram_user_id:
+        lines.append(f"Telegram ID: {lead.telegram_user_id}")
     lines.extend(
         [
             f"Объект: {lead.object_type or 'не указан'}",
@@ -80,7 +105,7 @@ def format_card_description(lead: Lead) -> str:
             f"Создана: {format_created_at(lead.created_at)}",
         ]
     )
-    if lead.injection_flag:
+    if lead.injection_flag and not lead.blocked_flag:
         lines.append("")
         lines.append(
             "Пометка: в переписке была попытка сбить бота. "
@@ -92,7 +117,10 @@ def format_card_description(lead: Lead) -> str:
 def format_manager_notification(
     lead: Lead, card_url: str | None, manager_name: str | None = None
 ) -> str:
-    lines = [f"Новая заявка: {lead.source_label}", ""]
+    if lead.blocked_flag:
+        lines = ["ОПАСНЫЙ КОНТАКТ: аккаунт заблокирован", ""]
+    else:
+        lines = [f"Новая заявка: {lead.source_label}", ""]
     lines.extend(_contact_lines(lead))
     if lead.phone:
         lines.append(f"Телефон: {lead.phone}")
@@ -111,7 +139,9 @@ def format_manager_notification(
         lines.append(f"Карточка Trello: {card_url}")
     else:
         lines.append("Карточка Trello: создаётся, повторим автоматически")
-    if lead.injection_flag:
+    if lead.blocked_flag:
+        lines.append("Причина: повторная попытка промпт-инъекции или взлома. Аккаунт заблокирован.")
+    elif lead.injection_flag:
         lines.append("Пометка: в переписке была попытка сбить бота, обработана как данные.")
     return "\n".join(lines)
 

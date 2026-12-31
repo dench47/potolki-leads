@@ -61,6 +61,21 @@ def test_notification_without_card_url() -> None:
     assert "Карточка Trello: создаётся, повторим автоматически" in note
 
 
+def test_blocked_contact_card_and_notification_are_visually_distinct() -> None:
+    lead = _lead(blocked_flag=True, injection_flag=True, name="Хакер", telegram_username="hacker")
+    title = format_card_title(lead)
+    assert title.startswith("ОПАСНЫЙ КОНТАКТ:")
+    assert "@hacker" in title
+    desc = format_card_description(lead)
+    assert desc.startswith("ВНИМАНИЕ: ОПАСНЫЙ КОНТАКТ")
+    assert "заблокирован" in desc.lower()
+    assert "Пометка: в переписке была попытка сбить бота" not in desc
+    note = format_manager_notification(lead, "https://trello.com/c/x")
+    assert note.startswith("ОПАСНЫЙ КОНТАКТ: аккаунт заблокирован")
+    assert "заблокирован" in note.lower()
+    assert "https://trello.com/c/x" in note
+
+
 def test_confirmation_and_contacts() -> None:
     lead = _lead()
     assert contact_display(lead) == "Иван"

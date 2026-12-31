@@ -94,14 +94,30 @@ async def test_message_after_completion_is_added_to_card(
     lead = await complete_lead(engine, store)
     comments_before = len(trello.comments)
     notifications_before = len(notifier.messages)
+    manager_messages_before = len(notifier.manager_messages)
 
     reply = await engine.handle_client_message(lead.id, "Забыл сказать: нужен матовый потолок")
-    assert "менеджер" in reply.lower()
+    assert reply is None  # bot is silent after the card is created
+    reply2 = await engine.handle_client_message(lead.id, "И еще вопрос по срокам")
+    assert reply2 is None
 
     assert len(notifier.messages) == notifications_before
+    assert len(notifier.manager_messages) == manager_messages_before
     new_comments = [text for _card_id, text in trello.comments[comments_before:]]
     assert any("Клиент: Забыл сказать: нужен матовый потолок" in text for text in new_comments)
-    assert any(text.startswith("Бот: Спасибо, передал ваше сообщение менеджеру.") for text in new_comments)
+    assert not any("передал ваше сообщение" in text.lower() for text in new_comments)
+
+    # Messages are kept and delivered to the manager as soon as they take the lead.
+    await engine.take_lead(lead.id, 123456)
+    forwarded = [
+        m["text"]
+        for m in notifier.manager_messages[manager_messages_before:]
+        if "сообщение после заявки" in m["text"]
+    ]
+    assert len(forwarded) == 2
+    assert "Забыл сказать: нужен матовый потолок" in forwarded[0]
+    assert "И еще вопрос по срокам" in forwarded[1]
+    assert store.list_unforwarded_client_messages(lead.id) == []
 
 
 async def test_start_or_resume(engine: DialogueEngine, store: LeadStore) -> None:
@@ -111,10 +127,11 @@ async def test_start_or_resume(engine: DialogueEngine, store: LeadStore) -> None
     assert "Продолжим" in reply
     assert "как к вам обращаться" in reply.lower()
 
-    await complete_lead(engine, store, telegram_user_id=203)
-    new_lead, reply = await engine.start_or_resume(203, "u203", "Пётр")
-    assert new_lead.id != lead.id
-    assert "Здравствуйте" in reply
+    completed = await complete_lead(engine, store, telegram_user_id=203)
+    same_lead, reply = await engine.start_or_resume(203, "u203", "Пётр")
+    assert same_lead.id == completed.id
+    assert "Заявка уже создана" in reply
+    assert store.count_leads() == 2
 
 
 async def test_first_message_without_start_gets_greeting(
@@ -298,6 +315,31 @@ async def test_nickname_contact_does_not_become_customer_after_profanity(
     assert reply is not None
 
 
+async def test_one_square_meter_area_is_rejected(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(866, "u866")
+    await engine.handle_client_message(lead.id, "Иван, 89114035075")
+    await engine.handle_client_message(lead.id, "Квартира")
+    reply = await engine.handle_client_message(lead.id, "1")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.area_m2 is None
+    assert saved.status == STATUS_IN_PROGRESS
+    assert reply is not None
+    assert "мало" in reply.lower() or "мал" in reply.lower()
+    assert "площад" in reply.lower()
+    await engine.handle_client_message(lead.id, "45")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.area_m2 == 45.0
+    assert saved.status == STATUS_IN_PROGRESS
+    final = await engine.handle_client_message(lead.id, "в течение месяца")
+    saved = store.get_lead(lead.id)
+    assert saved is not None and saved.status == STATUS_COMPLETED
+    assert final is not None and "Заявка принята" in final
+
+
 async def test_absurdly_far_deadline_is_rejected(
     engine: DialogueEngine, store: LeadStore
 ) -> None:
@@ -312,6 +354,10 @@ async def test_absurdly_far_deadline_is_rejected(
     assert saved.status == "in_progress"
     assert reply is not None
     assert "далёк" in reply.lower() or "далек" in reply.lower() or "слишком" in reply.lower()
+    far_reply = await engine.handle_client_message(lead.id, "до марта")
+    saved = store.get_lead(lead.id)
+    assert saved is not None and saved.deadline is None and saved.status == "in_progress"
+    assert far_reply is not None and "двух месяцев" in far_reply.lower()
     await engine.handle_client_message(lead.id, "в течение месяца")
     saved = store.get_lead(lead.id)
     assert saved is not None
@@ -496,7 +542,7 @@ async def test_name_is_asked_first_and_profile_name_is_ignored(
     assert reply is not None
     assert "площад" in reply.lower()
     await engine.handle_client_message(lead.id, "40")
-    reply = await engine.handle_client_message(lead.id, "до марта")
+    reply = await engine.handle_client_message(lead.id, "до февраля")
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.name == "Мария"

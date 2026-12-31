@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS leads (
     deadline TEXT,
     phone TEXT,
     injection_flag INTEGER NOT NULL DEFAULT 0,
+    blocked_flag INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     completed_at TEXT,
     trello_card_id TEXT,
@@ -47,7 +48,8 @@ CREATE TABLE IF NOT EXISTS messages (
     kind TEXT NOT NULL DEFAULT 'text',
     text TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    trello_synced INTEGER NOT NULL DEFAULT 0
+    trello_synced INTEGER NOT NULL DEFAULT 0,
+    manager_forwarded INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id);
 CREATE TABLE IF NOT EXISTS processed_events (
@@ -78,6 +80,14 @@ CREATE TABLE IF NOT EXISTS manager_links (
     created_at TEXT NOT NULL,
     PRIMARY KEY (chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS user_security (
+    telegram_user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    injection_attempts INTEGER NOT NULL DEFAULT 0,
+    blocked INTEGER NOT NULL DEFAULT 0,
+    blocked_at TEXT,
+    reason TEXT
+);
 """
 
 _LEAD_UPDATE_COLUMNS = {
@@ -90,6 +100,7 @@ _LEAD_UPDATE_COLUMNS = {
     "deadline",
     "phone",
     "injection_flag",
+    "blocked_flag",
     "completed_at",
     "trello_card_id",
     "trello_card_url",
@@ -110,6 +121,10 @@ _LEAD_NEW_COLUMNS = {
     "manager_taken_at": "TEXT",
     "closed_at": "TEXT",
     "name_clarify_asked": "INTEGER NOT NULL DEFAULT 0",
+    "blocked_flag": "INTEGER NOT NULL DEFAULT 0",
+}
+_MESSAGE_NEW_COLUMNS = {
+    "manager_forwarded": "INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -133,6 +148,17 @@ class LeadStore:
         for column, definition in _LEAD_NEW_COLUMNS.items():
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE leads ADD COLUMN {column} {definition}")
+        existing_messages = {row["name"] for row in self._conn.execute("PRAGMA table_info(messages)")}
+        for column, definition in _MESSAGE_NEW_COLUMNS.items():
+            if column not in existing_messages:
+                self._conn.execute(f"ALTER TABLE messages ADD COLUMN {column} {definition}")
+                if column == "manager_forwarded":
+                    # Old completed dialogs were already delivered via the card/notification.
+                    self._conn.execute(
+                        "UPDATE messages SET manager_forwarded = 1 WHERE lead_id IN "
+                        "(SELECT id FROM leads WHERE status = ?)",
+                        (STATUS_COMPLETED,),
+                    )
 
     def close(self) -> None:
         with self._lock:
@@ -154,6 +180,7 @@ class LeadStore:
             deadline=row["deadline"],
             phone=row["phone"],
             injection_flag=bool(row["injection_flag"]),
+            blocked_flag=bool(row["blocked_flag"]) if "blocked_flag" in keys else False,
             created_at=row["created_at"],
             completed_at=row["completed_at"],
             trello_card_id=row["trello_card_id"],
@@ -177,6 +204,9 @@ class LeadStore:
             text=row["text"],
             created_at=row["created_at"],
             trello_synced=bool(row["trello_synced"]),
+            manager_forwarded=(
+                bool(row["manager_forwarded"]) if "manager_forwarded" in row.keys() else False
+            ),
         )
 
     # --- leads
@@ -257,6 +287,13 @@ class LeadStore:
                 "UPDATE leads SET status = ?, completed_at = ? WHERE id = ? AND status != ?",
                 (STATUS_COMPLETED, completed_at, lead_id, STATUS_COMPLETED),
             )
+            if cur.rowcount > 0:
+                # Messages from the dialog itself are already in the card/notification;
+                # only messages sent after the card are queued for the manager on takeover.
+                self._conn.execute(
+                    "UPDATE messages SET manager_forwarded = 1 WHERE lead_id = ? AND role = 'client'",
+                    (lead_id,),
+                )
             self._conn.commit()
             return cur.rowcount > 0
 
@@ -445,6 +482,22 @@ class LeadStore:
             ).fetchall()
         return [self._row_to_message(r) for r in rows]
 
+    def list_unforwarded_client_messages(self, lead_id: str) -> list[Message]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE lead_id = ? AND role = 'client' "
+                "AND manager_forwarded = 0 ORDER BY id ASC",
+                (lead_id,),
+            ).fetchall()
+        return [self._row_to_message(r) for r in rows]
+
+    def mark_message_forwarded(self, message_id: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE messages SET manager_forwarded = 1 WHERE id = ?", (message_id,)
+            )
+            self._conn.commit()
+
     def mark_message_synced(self, message_id: int) -> None:
         with self._lock:
             self._conn.execute("UPDATE messages SET trello_synced = 1 WHERE id = ?", (message_id,))
@@ -461,6 +514,89 @@ class LeadStore:
                 "SELECT COUNT(*) AS c FROM messages WHERE lead_id = ?", (lead_id,)
             ).fetchone()
         return int(row["c"])
+
+    # --- security: injection attempts and blacklist
+
+    def register_injection_attempt(
+        self, telegram_user_id: int, username: str | None = None
+    ) -> int:
+        username = username or None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT injection_attempts FROM user_security WHERE telegram_user_id = ?",
+                (telegram_user_id,),
+            ).fetchone()
+            if row is None:
+                attempts = 1
+                self._conn.execute(
+                    "INSERT INTO user_security (telegram_user_id, username, injection_attempts) "
+                    "VALUES (?, ?, ?)",
+                    (telegram_user_id, username, attempts),
+                )
+            elif row["injection_attempts"] >= 2:
+                attempts = int(row["injection_attempts"])
+                if username:
+                    self._conn.execute(
+                        "UPDATE user_security SET username = ? WHERE telegram_user_id = ?",
+                        (username, telegram_user_id),
+                    )
+            else:
+                attempts = int(row["injection_attempts"]) + 1
+                self._conn.execute(
+                    "UPDATE user_security SET injection_attempts = ?, "
+                    "username = COALESCE(?, username) WHERE telegram_user_id = ?",
+                    (attempts, username, telegram_user_id),
+                )
+            self._conn.commit()
+            return attempts
+
+    def block_user(
+        self, telegram_user_id: int, username: str | None = None, reason: str = "prompt_injection"
+    ) -> None:
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT 1 FROM user_security WHERE telegram_user_id = ?", (telegram_user_id,)
+            ).fetchone()
+            if existing:
+                self._conn.execute(
+                    "UPDATE user_security SET blocked = 1, blocked_at = ?, reason = ?, "
+                    "username = COALESCE(?, username) WHERE telegram_user_id = ?",
+                    (utc_now_iso(), reason, username or None, telegram_user_id),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO user_security (telegram_user_id, username, injection_attempts, "
+                    "blocked, blocked_at, reason) VALUES (?, ?, 0, 1, ?, ?)",
+                    (telegram_user_id, username or None, utc_now_iso(), reason),
+                )
+            self._conn.execute(
+                "UPDATE user_security SET injection_attempts = MAX(injection_attempts, 2) "
+                "WHERE telegram_user_id = ?",
+                (telegram_user_id,),
+            )
+            self._conn.commit()
+
+    def is_user_blocked(self, telegram_user_id: int, username: str | None = None) -> bool:
+        with self._lock:
+            if username:
+                row = self._conn.execute(
+                    "SELECT 1 FROM user_security WHERE blocked = 1 AND "
+                    "(telegram_user_id = ? OR (username IS NOT NULL AND lower(username) = lower(?)))",
+                    (telegram_user_id, username),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT 1 FROM user_security WHERE blocked = 1 AND telegram_user_id = ?",
+                    (telegram_user_id,),
+                ).fetchone()
+        return bool(row)
+
+    def get_user_security(self, telegram_user_id: int) -> dict[str, object] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM user_security WHERE telegram_user_id = ?", (telegram_user_id,)
+            ).fetchone()
+        return dict(row) if row else None
 
     def ping(self) -> bool:
         with self._lock:

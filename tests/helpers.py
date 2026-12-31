@@ -49,6 +49,13 @@ class FakeTrello:
         self.cards.append(card)
         return {"id": card["id"], "url": card["url"]}
 
+    async def update_card(self, card_id: str, lead: Lead) -> None:
+        for card in self.cards:
+            if card["id"] == card_id:
+                card["name"] = format_card_title(lead)
+                card["desc"] = format_card_description(lead)
+                return
+
     async def add_comment(self, card_id: str, text: str) -> None:
         if self.fail_comments:
             raise RuntimeError("trello comment failed")

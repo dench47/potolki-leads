@@ -31,6 +31,7 @@ class Lead:
     deadline: str | None = None
     phone: str | None = None
     injection_flag: bool = False
+    blocked_flag: bool = False
     created_at: str = ""
     completed_at: str | None = None
     trello_card_id: str | None = None
@@ -67,3 +68,4 @@ class Message:
     text: str
     created_at: str
     trello_synced: bool = False
+    manager_forwarded: bool = False

@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
 from app.bot.voice import Transcriber
 from app.config import Settings
+from app.security import BLOCKED_MESSAGE
 from app.services.engine import DialogueEngine
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,9 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
         user = message.from_user
         if user is None:
             return
+        if engine.is_blocked(user.id, user.username):
+            await safe_answer(message, BLOCKED_MESSAGE)
+            return
         try:
             _lead, reply = await engine.start_or_resume(user.id, user.username)
         except Exception as exc:  # noqa: BLE001
@@ -66,12 +70,19 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
 
     @router.message(Command("help"))
     async def handle_help(message: Message) -> None:
+        user = message.from_user
+        if user is not None and engine.is_blocked(user.id, user.username):
+            await safe_answer(message, BLOCKED_MESSAGE)
+            return
         await safe_answer(message, HELP_TEXT)
 
     @router.message(Command("new"))
     async def handle_new(message: Message) -> None:
         user = message.from_user
         if user is None:
+            return
+        if engine.is_blocked(user.id, user.username):
+            await safe_answer(message, BLOCKED_MESSAGE)
             return
         try:
             _lead, reply = await engine.start_new(user.id, user.username)
@@ -84,6 +95,8 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
     async def handle_voice(message: Message) -> None:
         user = message.from_user
         if user is None or message.voice is None:
+            return
+        if engine.is_blocked(user.id, user.username):
             return
         if message.voice.file_size and message.voice.file_size > settings.max_voice_bytes:
             await safe_answer(message, "Голосовое сообщение слишком длинное. Напишите, пожалуйста, текстом.")
@@ -128,6 +141,10 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
         if user is None or not message.text:
             return
         text = message.text.strip()
+        if engine.is_blocked(user.id, user.username):
+            if text.startswith("/"):
+                await safe_answer(message, BLOCKED_MESSAGE)
+            return
         if text.startswith("/"):
             await safe_answer(message, HELP_TEXT)
             return
@@ -149,6 +166,9 @@ def create_router(engine: DialogueEngine, transcriber: Transcriber, settings: Se
 
     @router.message()
     async def handle_other(message: Message) -> None:
+        user = message.from_user
+        if user is not None and engine.is_blocked(user.id, user.username):
+            return
         await safe_answer(message, "Я понимаю текст и голосовые сообщения. Напишите, пожалуйста, текстом.")
 
     return router

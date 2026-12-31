@@ -32,6 +32,7 @@ class TrelloClient:
         self._transport = transport
         self._backoff = backoff
         self._list_id_cache: str | None = None
+        self._danger_label_id_cache: str | None = None
 
     def _redact(self, value: str) -> str:
         if self.api_key:
@@ -124,6 +125,38 @@ class TrelloClient:
         self._list_id_cache = str(created["id"])
         return self._list_id_cache
 
+    async def _ensure_danger_label_id(self) -> str | None:
+        if self._danger_label_id_cache:
+            return self._danger_label_id_cache
+        list_id = await self.ensure_list_id()
+        board_id = self.board_id
+        if not board_id:
+            board_list = await self._request(
+                "GET", f"/lists/{list_id}", params={"fields": "idBoard"}
+            )
+            if isinstance(board_list, dict):
+                board_id = str(board_list.get("idBoard") or "")
+        if not board_id:
+            return None
+        labels = await self._request(
+            "GET",
+            f"/boards/{board_id}/labels",
+            params={"fields": "name,color", "limit": 1000},
+        )
+        for label in labels or []:
+            if str(label.get("name", "")).strip().lower() == "опасный контакт":
+                self._danger_label_id_cache = str(label["id"])
+                return self._danger_label_id_cache
+        created = await self._request(
+            "POST",
+            f"/boards/{board_id}/labels",
+            data={"name": "ОПАСНЫЙ КОНТАКТ", "color": "red"},
+        )
+        if isinstance(created, dict) and created.get("id"):
+            self._danger_label_id_cache = str(created["id"])
+            return self._danger_label_id_cache
+        return None
+
     async def create_card(self, lead: Lead) -> dict[str, str]:
         list_id = await self.ensure_list_id()
         data = {
@@ -131,6 +164,13 @@ class TrelloClient:
             "name": format_card_title(lead),
             "desc": format_card_description(lead),
         }
+        if lead.blocked_flag:
+            try:
+                label_id = await self._ensure_danger_label_id()
+                if label_id:
+                    data["idLabels"] = label_id
+            except Exception:  # noqa: BLE001
+                pass
         card = await self._request("POST", "/cards", data=data)
         if not isinstance(card, dict) or "id" not in card:
             raise TrelloError("Trello returned no card id")
@@ -138,6 +178,25 @@ class TrelloClient:
             "id": str(card["id"]),
             "url": str(card.get("shortUrl") or card.get("url") or ""),
         }
+
+    async def update_card(self, card_id: str, lead: Lead) -> None:
+        await self._request(
+            "PUT",
+            f"/cards/{card_id}",
+            data={
+                "name": format_card_title(lead),
+                "desc": format_card_description(lead),
+            },
+        )
+        if lead.blocked_flag:
+            try:
+                label_id = await self._ensure_danger_label_id()
+                if label_id:
+                    await self._request(
+                        "POST", f"/cards/{card_id}/idLabels", data={"value": label_id}
+                    )
+            except Exception:  # noqa: BLE001
+                pass
 
     async def add_comment(self, card_id: str, text: str) -> None:
         await self._request(

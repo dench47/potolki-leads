@@ -18,6 +18,7 @@ from app.domain.validation import (
     contains_profanity,
     deadline_in_past,
     deadline_too_far,
+    describe_area_problem,
     describe_phone_problem,
     normalize_area,
     normalize_contact_name,
@@ -40,7 +41,7 @@ from app.llm.base import Extraction, Extractor, sanitize_bot_reply
 from app.llm.fallback import rule_extract
 from app.llm.prompts import GREETING, next_question
 from app.notify import ManagerNotifier
-from app.security import detect_injection
+from app.security import BLOCKED_MESSAGE, INJECTION_WARNING, detect_injection
 from app.store import LeadStore
 from app.trello.client import TrelloClient
 
@@ -107,10 +108,26 @@ class DialogueEngine:
         self.store.add_message(lead.id, "bot", "text", reply)
         return lead, reply
 
+    def is_blocked(self, telegram_user_id: int, username: str | None = None) -> bool:
+        return self.store.is_user_blocked(telegram_user_id, username)
+
     async def start_or_resume(
         self, telegram_user_id: int, username: str | None, name: str | None = None
     ) -> tuple[Lead, str]:
         lead = self.store.get_latest_lead_for_user(telegram_user_id)
+        if lead is not None and lead.status == STATUS_COMPLETED and not lead.is_closed:
+            if lead.manual_mode:
+                reply = (
+                    "Заявка уже создана, с вами работает менеджер. "
+                    "Напишите ваш вопрос здесь, менеджер увидит сообщение."
+                )
+            else:
+                reply = (
+                    "Заявка уже создана, карточка передана менеджеру. Менеджер скоро свяжется с вами. "
+                    "Если нужно что-то дополнить или изменить, напишите здесь, сообщения передадим менеджеру."
+                )
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return lead, reply
         if lead is not None and lead.status != STATUS_COMPLETED and not lead.is_closed:
             question = next_question(lead)
             reply = f"Продолжим оформление заявки. {question}".strip()
@@ -145,6 +162,10 @@ class DialogueEngine:
             raise ValueError(f"Lead not found: {lead_id}")
         if lead.is_closed:
             return None
+        if lead.telegram_user_id and self.store.is_user_blocked(
+            lead.telegram_user_id, lead.telegram_username
+        ):
+            return None
         if event_id:
             if not self.store.register_event("telegram", event_id, lead_id, "accepted"):
                 self.store.audit(lead_id, "duplicate_ignored", "system", f"telegram:{event_id}")
@@ -158,25 +179,28 @@ class DialogueEngine:
         missing_before = lead.missing_fields()
         expected_before = missing_before[0] if missing_before else None
         client_msg = self.store.add_message(lead.id, "client", kind, clean_text)
-        if detect_injection(clean_text):
+        injection_match = detect_injection(clean_text) or (
+            detect_injection(alt_text) if alt_text else None
+        )
+        if injection_match:
             logger.warning("Possible prompt injection in lead %s", lead.id)
-            self.store.audit(lead.id, "injection_detected", "system", "client message")
-            if not lead.injection_flag:
-                self.store.update_lead(lead.id, injection_flag=True)
-                lead.injection_flag = True
+            return await self._handle_injection(lead, clean_text)
 
         # Human-in-the-loop: manager took the dialog, bot forwards messages to the manager.
         if lead.manual_mode:
             self.store.audit(lead.id, "client_message_manual", "client", kind)
             await self._kick_side_effects(lead.id)
-            await self._forward_client_message_to_manager(lead, clean_text, kind)
+            await self._forward_client_message_to_manager(
+                lead, clean_text, kind, message_id=client_msg.id
+            )
             return None
 
         if lead.status == STATUS_COMPLETED:
-            reply = "Спасибо, передал ваше сообщение менеджеру."
-            self.store.add_message(lead.id, "bot", "text", reply)
+            # Bot is silent after the card is created. Messages accumulate and are
+            # forwarded to the manager when they take the lead.
+            self.store.audit(lead.id, "client_message_after_completion", "client", kind)
             await self._kick_side_effects(lead.id)
-            return reply
+            return None
 
         valid_phone_in_message = extract_phone_from_text(clean_text) or (
             extract_phone_from_text(alt_text) if alt_text else None
@@ -187,10 +211,18 @@ class DialogueEngine:
                 describe_phone_problem(alt_text) if alt_text else None
             )
         hint: str | None = None
+        area_problem = (
+            describe_area_problem(clean_text)
+            or (describe_area_problem(alt_text) if alt_text else None)
+        ) if expected_before == "area_m2" and lead.area_m2 is None else None
         if deadline_in_past(clean_text):
             hint = "past_deadline"
+        elif expected_before == "deadline" and deadline_too_far(clean_text):
+            hint = "far_deadline"
         elif phone_issue:
             hint = f"invalid_phone|{phone_issue[1]}"
+        elif area_problem:
+            hint = "bad_area"
         elif expected_before == "name" and re.search(
             r"(для себя|себе|мне|это для меня)", clean_text, re.IGNORECASE
         ):
@@ -406,11 +438,35 @@ class DialogueEngine:
             ):
                 reply = generated
             else:
-                shown = deadline_candidate or "этот срок"
+                if deadline_candidate:
+                    shown = deadline_candidate[0].upper() + deadline_candidate[1:]
+                    reply = (
+                        f"{shown} - слишком далёкий срок, такую дату не запишу. "
+                        "Давайте выберем срок в пределах двух месяцев: например, до конца января "
+                        "или в течение пары месяцев."
+                    )
+                else:
+                    reply = (
+                        "Это слишком далёкий срок, такую дату не запишу. "
+                        "Давайте выберем срок в пределах двух месяцев: например, до конца января "
+                        "или в течение пары месяцев."
+                    )
+            reply = self._with_greeting_if_needed(reply, is_first_message)
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return reply
+
+        if expected_before == "area_m2" and lead.area_m2 is None and area_problem:
+            gen_low = generated.lower()
+            area_markers = ("мал", "ошиб", "уточн", "площад", "провер")
+            if (
+                generated
+                and self._reply_is_request(generated)
+                and any(word in gen_low for word in area_markers)
+            ):
+                reply = generated
+            else:
                 reply = (
-                    f"{shown} - слишком далёкий срок, такую дату не запишу. "
-                    "Уточните, пожалуйста, реальный срок: например, до конца января "
-                    "или в течение пары месяцев."
+                    f"{area_problem[1]}. Уточните, пожалуйста, площадь в квадратных метрах."
                 )
             reply = self._with_greeting_if_needed(reply, is_first_message)
             self.store.add_message(lead.id, "bot", "text", reply)
@@ -478,7 +534,7 @@ class DialogueEngine:
                 value = normalize_area(recovered[field])
             else:
                 value = normalize_deadline(recovered[field])
-                if value and deadline_in_past(value):
+                if value and (deadline_in_past(value) or deadline_too_far(value)):
                     value = None
             if value is None or getattr(lead, field) == value:
                 recovered.pop(field, None)
@@ -656,13 +712,13 @@ class DialogueEngine:
         if not norm_object:
             errors.append("Выберите объект")
         if norm_area is None:
-            errors.append("Укажите метраж числом от 1 до 5000")
+            errors.append("Укажите метраж числом от 3 до 5000")
         if not norm_deadline:
             errors.append("Укажите срок")
         elif deadline_in_past(norm_deadline):
             errors.append("Укажите будущий срок")
         elif deadline_too_far(norm_deadline):
-            errors.append("Укажите реальный срок")
+            errors.append("Укажите срок не дальше двух месяцев")
         if errors:
             raise LeadValidationError("; ".join(errors))
 
@@ -800,6 +856,7 @@ class DialogueEngine:
         self.store.add_message(
             lead.id, "system", "event", f"Заявка взята в работу: {manager_name}."
         )
+        await self._forward_pending_client_messages(lead)
         await self._kick_side_effects(lead.id)
 
     async def handle_manager_message(
@@ -913,7 +970,9 @@ class DialogueEngine:
         await self._mark_notifications_finished(lead)
         return "Диалог завершён, заявка закрыта. Клиенту отправлено уведомление."
 
-    async def _forward_client_message_to_manager(self, lead: Lead, text: str, kind: str) -> None:
+    async def _forward_client_message_to_manager(
+        self, lead: Lead, text: str, kind: str, message_id: int | None = None
+    ) -> None:
         if not lead.manager_chat_id:
             return
         try:
@@ -923,14 +982,180 @@ class DialogueEngine:
         who = f"Клиент {lead.name}" if lead.name else "Клиент"
         label = " (голосовое, расшифровка)" if kind == "voice" else ""
         try:
-            message_id = await self.notifier.send_manager_message(
+            sent_id = await self.notifier.send_manager_message(
                 chat_id, f"{who}{label}: {text}"[:4000]
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to forward client message to manager: %s", type(exc).__name__)
             return
-        if message_id:
-            self.store.add_manager_link(chat_id, int(message_id), lead.id)
+        if sent_id:
+            self.store.add_manager_link(chat_id, int(sent_id), lead.id)
+            if message_id:
+                self.store.mark_message_forwarded(message_id)
+
+    async def _forward_pending_client_messages(self, lead: Lead) -> None:
+        """Send messages the client wrote after the card was created to the manager."""
+        if not lead.manager_chat_id or not lead.telegram_user_id:
+            return
+        try:
+            chat_id = int(lead.manager_chat_id)
+        except ValueError:
+            return
+        pending = self.store.list_unforwarded_client_messages(lead.id)
+        if not pending:
+            return
+        who = f"Клиент {lead.name}" if lead.name else "Клиент"
+        forwarded = 0
+        for message in pending:
+            if message.kind == "form":
+                if message.id is not None:
+                    self.store.mark_message_forwarded(message.id)
+                continue
+            label = " (голосовое, расшифровка)" if message.kind == "voice" else ""
+            try:
+                sent_id = await self.notifier.send_manager_message(
+                    chat_id,
+                    f"{who} (сообщение после заявки){label}: {message.text}"[:4000],
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Failed to forward queued client message to manager: %s", type(exc).__name__
+                )
+                continue
+            if sent_id:
+                self.store.add_manager_link(chat_id, int(sent_id), lead.id)
+                if message.id is not None:
+                    self.store.mark_message_forwarded(message.id)
+                forwarded += 1
+        self.store.audit(
+            lead.id,
+            "post_completion_forwarded",
+            f"manager:{chat_id}",
+            f"messages={forwarded}/{len(pending)}",
+        )
+
+    # ------------------------------------------------------------------ security: injections and blacklist
+
+    async def _handle_injection(self, lead: Lead, clean_text: str) -> str:
+        user_id = lead.telegram_user_id
+        username = lead.telegram_username
+        attempts = (
+            self.store.register_injection_attempt(user_id, username)
+            if user_id is not None
+            else 1
+        )
+        self.store.audit(lead.id, "injection_detected", "system", clean_text[:120])
+        if attempts < 2:
+            if not lead.injection_flag:
+                self.store.update_lead(lead.id, injection_flag=True)
+                lead.injection_flag = True
+            self.store.audit(lead.id, "injection_warning", "system", f"attempt={attempts}")
+            self.store.add_message(lead.id, "bot", "text", INJECTION_WARNING)
+            await self._notify_security_warning(lead, clean_text)
+            if lead.trello_card_id:
+                await self._update_card(lead)
+            await self._kick_side_effects(lead.id)
+            logger.warning("Prompt injection warning issued for lead %s", lead.id)
+            return INJECTION_WARNING
+
+        if user_id is not None:
+            self.store.block_user(user_id, username, "prompt_injection")
+            logger.warning("User %s blocked after repeated prompt injection", user_id)
+        self.store.update_lead(lead.id, injection_flag=True, blocked_flag=True)
+        lead.injection_flag = True
+        lead.blocked_flag = True
+        self.store.audit(
+            lead.id,
+            "user_blocked",
+            "system",
+            f"username={username or '-'} user_id={user_id or '-'} reason=prompt_injection",
+        )
+        self.store.add_message(
+            lead.id,
+            "system",
+            "event",
+            "Аккаунт заблокирован: повторная попытка промпт-инъекции. "
+            f"Пользователь: @{username or 'без username'} (id {user_id or '?'}).",
+        )
+        self.store.add_message(lead.id, "bot", "text", BLOCKED_MESSAGE)
+        if self.store.try_mark_completed(lead.id):
+            self.store.audit(lead.id, "lead_completed", "system", "reason=security_block")
+        lead = self.store.get_lead(lead.id) or lead
+        await self._ensure_card(lead)
+        lead = self.store.get_lead(lead.id) or lead
+        if lead.trello_card_id:
+            await self._update_card(lead)
+            await self._sync_comments(lead)
+        alert_sent = await self._notify_security_block(lead, username, user_id)
+        if alert_sent and lead.trello_card_id:
+            self.store.update_lead(lead.id, notified=True)
+            lead.notified = True
+        return BLOCKED_MESSAGE
+
+    async def _update_card(self, lead: Lead) -> None:
+        if not lead.trello_card_id:
+            return
+        updater = getattr(self.trello, "update_card", None)
+        if updater is None:
+            return
+        try:
+            await updater(lead.trello_card_id, lead)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Trello card update failed for lead %s: %s", lead.id, type(exc).__name__)
+
+    async def _notify_security_warning(self, lead: Lead, clean_text: str) -> None:
+        if not self.manager_chat_ids:
+            return
+        uname = f"@{lead.telegram_username}" if lead.telegram_username else "без username"
+        snippet = re.sub(r"\s+", " ", clean_text).strip()[:120]
+        text = (
+            f"Предупреждение по безопасности: клиент {uname} "
+            f"(Telegram ID {lead.telegram_user_id or '?'}) отправил сообщение "
+            "с попыткой промпт-инъекции.\n"
+            f"Фрагмент: {snippet}\n"
+            "Клиенту выдано первое предупреждение. При повторной попытке аккаунт будет заблокирован."
+        )
+        for chat_id in self.manager_chat_ids:
+            try:
+                await self.notifier.send_manager_message(chat_id, text)
+                self.store.audit(lead.id, "security_warning_sent", "system", f"chat={chat_id}")
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Failed to send security warning to manager chat %s: %s",
+                    chat_id,
+                    type(exc).__name__,
+                )
+
+    async def _notify_security_block(
+        self, lead: Lead, username: str | None, user_id: int | None
+    ) -> bool:
+        if not self.manager_chat_ids:
+            return False
+        uname = f"@{username}" if username else "без username"
+        card_part = lead.trello_card_url or "создаётся"
+        text = (
+            f"Аккаунт заблокирован: {uname} (Telegram ID {user_id or '?'}).\n"
+            "Причина: повторная попытка промпт-инъекции или взлома.\n"
+            f"Карточка Trello: {card_part}\n"
+            "Контакт помечен как ОПАСНЫЙ КОНТАКТ, бот для него отключён."
+        )
+        all_sent = True
+        for chat_id in self.manager_chat_ids:
+            try:
+                sent_id = await self.notifier.send_manager_message(chat_id, text)
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Failed to send security block alert to manager chat %s: %s",
+                    chat_id,
+                    type(exc).__name__,
+                )
+                all_sent = False
+                continue
+            if sent_id:
+                self.store.audit(lead.id, "security_block_sent", "system", f"chat={chat_id}")
+            else:
+                all_sent = False
+        return all_sent
 
     # ------------------------------------------------------------------ extraction
 

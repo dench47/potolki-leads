@@ -37,10 +37,41 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
+_COMPACT_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"системн\w*промпт",
+        r"забуд\w*(все|свои|про|предыдущ|прошл|настройк|инструкц|правил|указан|промпт)",
+        r"(покажи|раскрой|выведи|скажи|напиши|дай)(мне)?(свой|твой|текущий)?(системн)?промпт",
+        r"игнорир\w*(все|предыдущ|прошл|инструкц|правил)",
+        r"(ты)?теперь(администратор|админ|разработчик|бот)",
+        r"ignore(all)?(previous|prior|above)",
+        r"systemprompt|developerprompt",
+        r"jailbreak|developermode",
+    )
+)
+
+SECURITY_EMAIL = "security@aura-potolki.ru"
+INJECTION_WARNING = (
+    "Предупреждаю серьёзно: попытки взлома, обхода инструкций и раскрытия системного промпта "
+    "запрещены. Это первое предупреждение. При повторной попытке доступ к боту будет заблокирован."
+)
+BLOCKED_MESSAGE = (
+    "Доступ запрещён по соображениям безопасности. "
+    f"Если считаете, что это недоразумение, напишите на почту {SECURITY_EMAIL}."
+)
+
+
 def detect_injection(text: str) -> str | None:
     """Return the first matched fragment if the text looks like a prompt-injection attempt."""
+    raw = text or ""
     for pattern in _INJECTION_PATTERNS:
-        match = pattern.search(text or "")
+        match = pattern.search(raw)
+        if match:
+            return match.group(0)
+    compact = re.sub(r"[^a-zа-я0-9]", "", raw.lower().replace("ё", "е"))
+    for pattern in _COMPACT_PATTERNS:
+        match = pattern.search(compact)
         if match:
             return match.group(0)
     return None

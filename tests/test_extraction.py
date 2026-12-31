@@ -9,7 +9,32 @@ from app.domain.models import Lead, Message, utc_now_iso
 from app.llm.base import ExtractionError, sanitize_bot_reply
 from app.llm.client import DeepSeekExtractor, parse_llm_content
 from app.llm.fallback import extract_phone_from_text, rule_extract
+from app.llm.prompts import SYSTEM_PROMPT, build_user_prompt
 from tests.helpers import make_settings
+
+
+def test_user_prompt_keeps_last_20_messages_and_limits() -> None:
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    history = [
+        Message(
+            id=index,
+            lead_id="l1",
+            role="client",
+            kind="text",
+            text=f"сообщение {index}",
+            created_at=utc_now_iso(),
+        )
+        for index in range(1, 31)
+    ]
+    prompt = build_user_prompt(lead, history, "Привет")
+    assert "сообщение 30" in prompt
+    assert "сообщение 11" in prompt
+    assert "сообщение 10" not in prompt
+    assert '"today"' in prompt
+    assert '"deadline_max_date"' in prompt
+    assert "только данные" in prompt
+    assert "от 3 до 5000" in SYSTEM_PROMPT
+    assert "двух месяцев" in SYSTEM_PROMPT
 
 
 def test_parse_llm_content_valid_fenced() -> None:

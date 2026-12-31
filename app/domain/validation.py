@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date
 
@@ -131,20 +132,59 @@ def normalize_phone(value: object) -> str | None:
     return f"+7 {national[:3]} {national[3:6]}-{national[6:8]}-{national[8:10]}"
 
 
-def normalize_area(value: object) -> float | None:
+MIN_AREA_M2 = 3.0
+MAX_AREA_M2 = 5000.0
+
+
+def parse_area_number(value: object) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        area = float(value)
-    else:
-        s = str(value).replace(",", ".")
-        m = re.search(r"-?\d+(?:\.\d+)?", s)
-        if not m:
-            return None
-        area = float(m.group(0))
-    if not (1 <= area <= 5000):
+        return float(value)
+    s = str(value).replace(",", ".")
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    if not m:
+        return None
+    return float(m.group(0))
+
+
+def normalize_area(value: object) -> float | None:
+    area = parse_area_number(value)
+    if area is None or not (MIN_AREA_M2 <= area <= MAX_AREA_M2):
         return None
     return round(area, 1)
+
+
+def describe_area_problem(value: object) -> tuple[float, str] | None:
+    """Explain why a spoken area value is invalid when it looks like a real number."""
+    if not value:
+        return None
+    s = str(value).replace(",", ".")
+    candidates: list[tuple[float, str]] = []
+    for match in re.finditer(r"-?\d+(?:\.\d+)?", s):
+        tail = s[match.end():]
+        after = re.match(r"\s*([A-Za-zА-Яа-яЁё]+)", tail)
+        word = after.group(1).lower() if after else ""
+        if word.startswith(("комнат", "этаж", "окн", "двер", "уров", "человек")):
+            continue
+        try:
+            number = float(match.group(0))
+        except ValueError:
+            continue
+        candidates.append((number, word))
+    if not candidates:
+        first = parse_area_number(s)
+        if first is None:
+            return None
+        candidates.append((first, ""))
+    area, _word = candidates[0]
+    if area <= 0:
+        return area, "Площадь должна быть больше нуля"
+    if area < MIN_AREA_M2:
+        return area, f"{area:g} м² для потолка слишком мало, похоже на ошибку"
+    if area > MAX_AREA_M2:
+        return area, f"{area:g} м² слишком много, проверьте цифры"
+    return None
 
 
 def normalize_deadline(value: object) -> str | None:
@@ -419,13 +459,95 @@ def deadline_in_past(value: object, today: "date | None" = None) -> bool:
     return bool(parsed is not None and parsed < today)
 
 
-MAX_DEADLINE_YEARS = 5
+MAX_DEADLINE_MONTHS = 2
+
+_DURATION_WORD_NUMBERS = {
+    "один": 1.0,
+    "одна": 1.0,
+    "два": 2.0,
+    "две": 2.0,
+    "пара": 2.0,
+    "пару": 2.0,
+    "три": 3.0,
+    "четыре": 4.0,
+    "пять": 5.0,
+    "шесть": 6.0,
+    "семь": 7.0,
+    "восемь": 8.0,
+    "девять": 9.0,
+    "десять": 10.0,
+    "одиннадцать": 11.0,
+    "двенадцать": 12.0,
+    "полтора": 1.5,
+    "полторы": 1.5,
+}
+_DURATION_RE = re.compile(
+    r"(?:через|в\s+течение|на\s+срок|сроком\s+в?|за)\s+"
+    r"(?:(\d+(?:[.,]\d+)?|[а-яё]+)\s+)?"
+    r"(год|года|лет|месяц|месяца|месяцев)\b",
+    re.IGNORECASE,
+)
+_MONTH_WORD_RE = re.compile(
+    r"январ|феврал|март|апрел|ма[йяе]|июн|июл|август|сентябр|октябр|ноябр|декабр",
+    re.IGNORECASE,
+)
 
 
-def deadline_too_far(value: object, today: "date | None" = None) -> bool:
-    """True if a concrete deadline date is absurdly far in the future."""
+def max_deadline_date(today: "date | None" = None) -> "date":
     from datetime import date
 
     today = today or date.today()
+    month_index = today.month - 1 + MAX_DEADLINE_MONTHS
+    year = today.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(today.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def deadline_too_far(value: object, today: "date | None" = None) -> bool:
+    """True if the deadline is more than two months from today."""
+    from datetime import date
+
+    if not value:
+        return False
+    today = today or date.today()
+    limit = max_deadline_date(today)
     parsed = parse_deadline_date(value, today)
-    return bool(parsed is not None and parsed.year > today.year + MAX_DEADLINE_YEARS)
+    if parsed is not None:
+        return parsed > limit
+    s = str(value).lower().replace("ё", "е")
+    if re.search(r"полгода|полугода|полтора\s+года", s):
+        return True
+    for match in _DURATION_RE.finditer(s):
+        raw_count = match.group(1)
+        unit = match.group(2).lower()
+        if raw_count is None:
+            count = 1.0
+        elif raw_count in _DURATION_WORD_NUMBERS:
+            count = _DURATION_WORD_NUMBERS[raw_count]
+        else:
+            try:
+                count = float(raw_count.replace(",", "."))
+            except ValueError:
+                count = 99.0
+        months = count * 12 if unit.startswith(("год", "лет")) else count
+        if months > MAX_DEADLINE_MONTHS:
+            return True
+    if re.search(r"в\s+следующ\w*\s+году", s):
+        return True
+    if re.search(r"весной|летом|осенью", s):
+        return True
+    if not re.search(r"\d", s):
+        month_match = _MONTH_WORD_RE.search(s)
+        if month_match:
+            month = _month_from_stem(month_match.group(0))
+            if month:
+                try:
+                    month_start = date(today.year, month, 1)
+                except ValueError:
+                    return False
+                if month_start < today.replace(day=1):
+                    month_start = date(today.year + 1, month, 1)
+                if month_start > limit:
+                    return True
+    return False
