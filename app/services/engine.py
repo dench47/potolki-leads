@@ -241,6 +241,19 @@ class DialogueEngine:
             past_deadline = past_deadline or deadline_in_past(alt_text) or bool(
                 deadline_candidate and deadline_in_past(deadline_candidate)
             )
+        # The model sometimes echoes the saved contact nickname back as the customer name
+        # on later messages (e.g. a phone-only message). Only accept it when the client
+        # actually mentioned it in the current message.
+        if (
+            extraction.name
+            and lead.name is None
+            and lead.contact_name
+            and not self._mentioned_in_current(extraction.name, clean_text, alt_text)
+            and normalize_contact_name(extraction.name)
+            and normalize_contact_name(extraction.name).lower().replace("ё", "е")
+            == normalize_contact_name(lead.contact_name).lower().replace("ё", "е")
+        ):
+            extraction.name = None
         self._apply_extraction(lead, extraction)
         generated = self._clean_llm_reply(lead, extraction.reply)
 
@@ -248,6 +261,8 @@ class DialogueEngine:
         # clarify once with mild humor; accept it as contact_name meanwhile.
         if expected_before == "name" and lead.name is None and not back_reference:
             candidate = extraction.contact_name
+            if candidate and not self._mentioned_in_current(candidate, clean_text, alt_text):
+                candidate = None
             if not candidate and not detect_injection(clean_text) and not contains_profanity(clean_text) and not (
                 extraction.object_type or extraction.area_m2 is not None or extraction.deadline
             ):
@@ -393,7 +408,7 @@ class DialogueEngine:
         ):
             question = "Хорошо! Тогда напишите, пожалуйста, ваше имя или ФИО и телефон для связи."
         if generated:
-            if self._reply_covers_field(lead, generated) and self._reply_is_request(generated):
+            if self._reply_asks_missing(lead, generated) and self._reply_is_request(generated):
                 reply = generated
             else:
                 reply = f"{generated} {question}".strip()
@@ -540,29 +555,39 @@ class DialogueEngine:
         )
 
     @staticmethod
-    def _reply_covers_field(lead: Lead, reply: str) -> bool:
+    def _mentioned_in_current(candidate: str, text: str, alt_text: str | None = None) -> bool:
+        words = [w.lower().replace("ё", "е") for w in re.findall(r"[A-Za-zА-Яа-яЁё]{3,}", candidate)]
+        haystack = (text + " " + (alt_text or "")).lower().replace("ё", "е")
+        if not words:
+            return candidate.lower().replace("ё", "е") in haystack
+        return all(word[:4] in haystack for word in words)
+
+    @staticmethod
+    def _reply_asks_missing(lead: Lead, reply: str) -> bool:
         low = reply.lower()
         missing = lead.missing_fields()
-        need_name = "name" in missing
-        need_phone = "phone" in missing
-        if need_name:
-            name_ok = any(
-                word in low
-                for word in ("имя", "фио", "организац", "обращ", "заказчик", "как к вам", "как вас", "представ")
-            )
-            phone_ok = (not need_phone) or any(
-                word in low for word in ("телефон", "номер", "звон", "цифр", "связ")
-            )
-            return name_ok and phone_ok
-        if need_phone:
-            return any(word in low for word in ("телефон", "номер", "звон", "цифр", "связ"))
-        if "object_type" in missing:
-            return any(word in low for word in ("объект", "квартир", "дом", "офис", "помещен"))
-        if "area_m2" in missing:
-            return any(word in low for word in ("площад", "метр", "квадрат", "размер"))
-        if "deadline" in missing:
-            return any(word in low for word in ("срок", "когда", "дат", "январ", "месяц", "дн"))
-        return True
+        if "name" in missing and any(
+            word in low
+            for word in ("имя", "фио", "организац", "обращ", "заказчик", "как к вам", "как вас", "представ")
+        ):
+            return True
+        if "phone" in missing and any(
+            word in low for word in ("телефон", "номер", "звон", "цифр", "связ")
+        ):
+            return True
+        if "object_type" in missing and any(
+            word in low for word in ("объект", "квартир", "дом", "офис", "помещен")
+        ):
+            return True
+        if "area_m2" in missing and any(
+            word in low for word in ("площад", "метр", "квадрат", "размер")
+        ):
+            return True
+        if "deadline" in missing and any(
+            word in low for word in ("срок", "когда", "дат", "январ", "месяц", "дн")
+        ):
+            return True
+        return False
 
     @staticmethod
     def _with_greeting_if_needed(reply: str, is_first_message: bool) -> str:

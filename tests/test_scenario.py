@@ -298,6 +298,51 @@ async def test_nickname_contact_does_not_become_customer_after_profanity(
     assert reply is not None
 
 
+async def test_echoed_contact_nickname_not_accepted_as_name_on_phone_message(
+    store: LeadStore, trello, notifier
+) -> None:
+    from app.llm.base import Extraction
+    from tests.helpers import ScriptedExtractor
+
+    extractor = ScriptedExtractor(
+        handler=lambda lead, text: (
+            Extraction(contact_name="Дартвейдер", reply="А на кого оформить заявку?")
+            if text == "Дартвейдер"
+            else Extraction(
+                name="Дартвейдер",
+                contact_name="Дартвейдер",
+                phone="89114035075",
+                reply=(
+                    "Номер записал, спасибо. Осталось только понять, на кого оформить заявку: "
+                    "ваше имя, ФИО или название организации?"
+                ),
+            )
+            if "89114035075" in text
+            else Extraction(name="Иван Петров", reply="Записал, Иван. Для какого объекта нужен потолок?")
+        )
+    )
+    engine = DialogueEngine(store, trello, notifier, extractor)
+    lead, _ = await engine.start_new(864, "u864")
+
+    await engine.handle_client_message(lead.id, "Дартвейдер")
+    reply = await engine.handle_client_message(lead.id, "89114035075")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name_clarify_asked is True
+    assert saved.contact_name == "Дартвейдер"
+    assert saved.name is None
+    assert saved.phone == "+7 911 403-50-75"
+    assert reply == (
+        "Номер записал, спасибо. Осталось только понять, на кого оформить заявку: "
+        "ваше имя, ФИО или название организации?"
+    )
+
+    await engine.handle_client_message(lead.id, "Иван Петров")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Иван Петров"
+
+
 async def test_phone_is_recovered_from_previous_messages(
     engine: DialogueEngine, store: LeadStore
 ) -> None:
