@@ -101,6 +101,36 @@ async def test_deepseek_extractor_request(tmp_path) -> None:
     assert "8 911 403 50 75" not in captured["body"]["messages"][1]["content"]
 
 
+async def test_deepseek_extractor_prefers_deterministic_voice_phone(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = json.dumps(
+            {
+                "object_type": None,
+                "area_m2": None,
+                "deadline": None,
+                "name": None,
+                "contact_name": None,
+                "phone": "911 400 36 76",
+                "reply": "Понял, записал номер.",
+                "transcript": "Нет, телефон не такой: 911 400 36 76.",
+            },
+            ensure_ascii=False,
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = make_settings(tmp_path, deepseek_api_key="sk-test-key")
+    extractor = DeepSeekExtractor(settings, transport=httpx.MockTransport(handler))
+    lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
+    result = await extractor.extract(
+        lead,
+        [],
+        "нет, телефон не такой. 911 400 3 60 76",
+        alt_text="нет телефон или такой девятьсот одиннадцать четыреста три шестьдесят семьдесят шесть",
+    )
+    assert result.phone == "+7 911 403-60-76"
+    assert result.transcript == "Нет, телефон не такой: 911 400 36 76."
+
+
 async def test_deepseek_extractor_http_error(tmp_path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="server error")

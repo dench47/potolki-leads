@@ -301,6 +301,7 @@ async def test_phone_history_recovery_ignores_invalid_and_picks_latest(
     assert saved is not None
     assert saved.phone == "+7 911 403-60-76"
     assert "+7 911 403-60-76" in reply
+    assert saved.deadline is None  # history recovery must not invent a deadline from old messages
 
 
 async def test_llm_full_human_reply_with_question_is_used_without_duplication(

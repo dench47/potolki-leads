@@ -375,17 +375,6 @@ class DialogueEngine:
                 if phone:
                     recovered["phone"] = phone
                     break
-        if back_reference:
-            field_order = ("name", "contact_name", "object_type", "area_m2", "deadline")
-            for field in field_order:
-                if getattr(lead, field) not in (None, "") or field in recovered:
-                    continue
-                for message in reversed(previous_client):
-                    extracted = rule_extract(lead, message.text)
-                    value = getattr(extracted, field, None)
-                    if value:
-                        recovered[field] = str(value)
-                        break
         updates: dict[str, object] = {}
         if "phone" in recovered:
             phone = normalize_phone(recovered["phone"])
@@ -462,13 +451,10 @@ class DialogueEngine:
 
     @staticmethod
     def _has_false_claim(lead: Lead, reply: str) -> bool:
-        low = reply.lower()
         claim_words = (
             "записал", "записала", "сохранил", "сохранила", "поправил", "поправила",
             "исправил", "исправила", "принял", "приняла",
         )
-        if not any(word in low for word in claim_words):
-            return False
         checks = (
             (("номер", "телефон"), lead.phone is not None),
             (("имя", "заказчик", "контакт"), lead.name is not None or lead.contact_name is not None),
@@ -476,9 +462,13 @@ class DialogueEngine:
             (("срок",), lead.deadline is not None),
             (("объект",), lead.object_type is not None),
         )
-        for keywords, is_filled in checks:
-            if any(keyword in low for keyword in keywords) and not is_filled:
-                return True
+        for sentence in re.split(r"[.!?]+", reply):
+            low = sentence.lower()
+            if not any(word in low for word in claim_words):
+                continue
+            for keywords, is_filled in checks:
+                if any(keyword in low for keyword in keywords) and not is_filled:
+                    return True
         # A quoted phone number in the reply must match the saved phone (or the reply is wrong).
         for chunk in re.findall(r"\+?\d[\d\s\-()]{8,}\d", reply):
             digits = re.sub(r"\D", "", chunk)

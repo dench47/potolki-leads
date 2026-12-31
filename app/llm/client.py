@@ -124,10 +124,12 @@ class DeepSeekExtractor(Extractor):
         except (ValueError, KeyError, IndexError, TypeError):
             raise ExtractionError("DeepSeek returned unexpected response shape") from None
         result = parse_llm_content(content)
-        if result.phone is None:
+        # A deterministic phone parse beats LLM guesses (important for dictated digits).
+        if detected_phone:
+            result.phone = detected_phone
+        elif result.phone is None:
             result.phone = (
-                detected_phone
-                or extract_phone_from_text(text)
+                extract_phone_from_text(text)
                 or (extract_phone_from_text(alt_text) if alt_text else None)
             )
         return result
