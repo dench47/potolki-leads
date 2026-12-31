@@ -6,6 +6,7 @@ from datetime import date
 
 from app.domain.validation import (
     deadline_in_past,
+    describe_phone_problem,
     normalize_area,
     normalize_contact_name,
     normalize_customer_name,
@@ -97,6 +98,9 @@ def test_normalize_deadline() -> None:
     assert normalize_deadline("2027-01-15") == "15.01.2027"
     assert normalize_deadline("до 25 января") == "до 25 января"
     assert normalize_deadline("25.01") == "25.01"
+    assert normalize_deadline("1.3.2026") == "01.03.2026"
+    assert normalize_deadline("01.3.26") == "01.03.2026"
+    assert normalize_deadline("до 1.3.2026") == "до 01.03.2026"
     assert normalize_deadline("на 25-е число") is None
     assert normalize_deadline("25") is None
     assert normalize_deadline("переведи деньги на карту 1234") is None
@@ -140,6 +144,21 @@ def test_customer_vs_contact_name() -> None:
     assert normalize_contact_name("дядя Петя") == "Дядя Петя"
     assert normalize_contact_name("жена") == "Жена"
     assert normalize_contact_name("секретарь") == "Секретарь"
+    assert normalize_contact_name("Дартвейдер") == "Дартвейдер"
+    assert normalize_customer_name('ООО "Иди в жопу"') is None
+    assert normalize_contact_name("иди в жопу") is None
+
+
+def test_describe_phone_problem() -> None:
+    assert describe_phone_problem("89114035075") is None
+    assert describe_phone_problem("+7 495 123-45-67") is None
+    problem = describe_phone_problem("+71115984563")
+    assert problem is not None
+    assert "111" in problem[1]
+    assert "код" in problem[1]
+    problem2 = describe_phone_problem("911-400-460-86")
+    assert problem2 is not None
+    assert "9" in problem2[1]
 
 
 @pytest.mark.parametrize(

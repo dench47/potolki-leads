@@ -15,7 +15,9 @@ from app.domain.models import (
     utc_now_iso,
 )
 from app.domain.validation import (
+    contains_profanity,
     deadline_in_past,
+    describe_phone_problem,
     normalize_area,
     normalize_contact_name,
     normalize_customer_name,
@@ -175,9 +177,19 @@ class DialogueEngine:
             await self._kick_side_effects(lead.id)
             return reply
 
+        valid_phone_in_message = extract_phone_from_text(clean_text) or (
+            extract_phone_from_text(alt_text) if alt_text else None
+        )
+        phone_issue = None
+        if not valid_phone_in_message:
+            phone_issue = describe_phone_problem(clean_text) or (
+                describe_phone_problem(alt_text) if alt_text else None
+            )
         hint: str | None = None
         if deadline_in_past(clean_text):
             hint = "past_deadline"
+        elif phone_issue:
+            hint = f"invalid_phone|{phone_issue[1]}"
         elif expected_before == "name" and re.search(
             r"(для себя|себе|мне|это для меня)", clean_text, re.IGNORECASE
         ):
@@ -235,8 +247,8 @@ class DialogueEngine:
         # If the client gave a nickname or role instead of a real customer name,
         # clarify once with mild humor; accept it as contact_name meanwhile.
         if expected_before == "name" and lead.name is None and not back_reference:
-            candidate = extraction.contact_name or lead.contact_name
-            if not candidate and not detect_injection(clean_text) and not (
+            candidate = extraction.contact_name
+            if not candidate and not detect_injection(clean_text) and not contains_profanity(clean_text) and not (
                 extraction.object_type or extraction.area_m2 is not None or extraction.deadline
             ):
                 raw = strip_phone_candidates(clean_text).strip(" ,.;:-")
@@ -301,6 +313,35 @@ class DialogueEngine:
                     self.store.update_lead(lead.id, name=accepted)
                     lead.name = accepted
                     self.store.audit(lead.id, "name_clarify_accepted", "system", accepted)
+
+        if phone_issue:
+            raw_num, reason = phone_issue
+            explanation = (
+                f"Номер {raw_num} не подходит: {reason}. "
+                "Проверьте, пожалуйста, цифры и напишите номер ещё раз."
+            )
+            gen_low = generated.lower()
+            gen_ok = bool(
+                generated
+                and self._reply_is_request(generated)
+                and any(
+                    word in gen_low
+                    for word in ("не подходит", "не похож", "неверн", "код", "проверьте", "ошиб", "некоррект")
+                )
+                and any(word in gen_low for word in ("номер", "телефон", "цифр"))
+            )
+            if lead.phone and lead.is_complete():
+                reply = explanation + f" Оставляю прежний номер {lead.phone}."
+            elif lead.phone is None:
+                reply = generated if gen_ok else explanation
+            else:
+                question = next_question(lead)
+                reply = generated if gen_ok else explanation
+                if question and question not in reply:
+                    reply = f"{reply} {question}"
+            reply = self._with_greeting_if_needed(reply, is_first_message)[:900]
+            self.store.add_message(lead.id, "bot", "text", reply)
+            return reply
 
         history_ack = self._history_ack(lead, recovered, back_reference)
 
@@ -462,20 +503,26 @@ class DialogueEngine:
             (("срок",), lead.deadline is not None),
             (("объект",), lead.object_type is not None),
         )
+        rejection_markers = (
+            "не подходит", "не похож", "не является", "неверн", "ошиб", "проверьте",
+            "поправьте", "уточните", "не могу записать", "не получается", "некорректн",
+        )
         for sentence in re.split(r"[.!?]+", reply):
             low = sentence.lower()
-            if not any(word in low for word in claim_words):
-                continue
-            for keywords, is_filled in checks:
-                if any(keyword in low for keyword in keywords) and not is_filled:
-                    return True
-        # A quoted phone number in the reply must match the saved phone (or the reply is wrong).
-        for chunk in re.findall(r"\+?\d[\d\s\-()]{8,}\d", reply):
-            digits = re.sub(r"\D", "", chunk)
-            if len(digits) < 10:
-                continue
-            normalized = normalize_phone(digits)
-            if normalized is None or normalized != lead.phone:
+            has_claim = any(word in low for word in claim_words)
+            if has_claim:
+                for keywords, is_filled in checks:
+                    if any(keyword in low for keyword in keywords) and not is_filled:
+                        return True
+            for chunk in re.findall(r"\+?\d[\d\s\-()]{8,}\d", sentence):
+                digits = re.sub(r"\D", "", chunk)
+                if len(digits) < 10:
+                    continue
+                normalized = normalize_phone(digits)
+                if normalized is not None and normalized == lead.phone:
+                    continue
+                if not has_claim and any(marker in low for marker in rejection_markers):
+                    continue
                 return True
         return False
 

@@ -263,6 +263,41 @@ async def test_comment_failure_is_retried(
     assert store.list_unsynced_messages(lead.id) == []
 
 
+async def test_invalid_phone_gets_specific_explanation(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(862, "u862")
+    reply = await engine.handle_client_message(lead.id, "Иван, +71115984563")
+    assert reply is not None
+    assert "не подходит" in reply.lower()
+    assert "111" in reply
+    assert "проверьте" in reply.lower()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name == "Иван"
+    assert saved.phone is None
+    assert saved.status == STATUS_IN_PROGRESS
+
+    reply = await engine.handle_client_message(lead.id, "89114035075")
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.phone == "+7 911 403-50-75"
+    assert reply is not None and "объект" in reply.lower()
+
+
+async def test_nickname_contact_does_not_become_customer_after_profanity(
+    engine: DialogueEngine, store: LeadStore
+) -> None:
+    lead, _ = await engine.start_new(863, "u863")
+    store.update_lead(lead.id, contact_name="Дартвейдер", name_clarify_asked=True)
+    reply = await engine.handle_client_message(lead.id, 'ООО "Иди в жопу"')
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name is None
+    assert saved.contact_name == "Дартвейдер"
+    assert reply is not None
+
+
 async def test_phone_is_recovered_from_previous_messages(
     engine: DialogueEngine, store: LeadStore
 ) -> None:

@@ -113,7 +113,8 @@ async def test_voice_false_phone_claim_is_dropped(store, trello, notifier) -> No
     )
     assert reply is not None
     assert "записал номер" not in reply.lower()
-    assert "номер я расслышал неточно" in reply.lower()
+    assert "не подходит" in reply.lower()
+    assert "911-400-460-86" in reply
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.name == "Пётр Иванов"

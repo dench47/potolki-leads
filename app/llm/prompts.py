@@ -141,7 +141,14 @@ def build_user_prompt(
         "phone": lead.phone or ("уже назван в новом сообщении" if detected_phone else None),
         "expected_field": expected_field,
     }
-    if hint and hint in SITUATION_HINTS:
+    if hint and hint.startswith("invalid_phone|"):
+        reason = hint.split("|", 1)[1]
+        reply_hint = (
+            f"Клиент прислал номер телефона, который не прошёл проверку: {reason}. "
+            "Не записывай его в phone. По-человечески объясни, что номер не подходит, "
+            "и попроси проверить цифры и написать номер ещё раз."
+        )
+    elif hint and hint in SITUATION_HINTS:
         reply_hint = SITUATION_HINTS[hint]
     elif expected_field:
         reply_hint = (

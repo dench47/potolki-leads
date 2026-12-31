@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 import phonenumbers
 
@@ -155,6 +156,25 @@ def normalize_deadline(value: object) -> str | None:
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s)
     if m:
         return f"{m.group(3)}.{m.group(2)}.{m.group(1)}"
+
+    def _format_numeric_date(match: re.Match[str]) -> str:
+        day = int(match.group(1))
+        month = int(match.group(2))
+        year_raw = match.group(3)
+        if not (1 <= day <= 31 and 1 <= month <= 12):
+            return match.group(0)
+        if not year_raw:
+            return f"{day:02d}.{month:02d}"
+        year = int(year_raw)
+        if year < 100:
+            year += 2000
+        try:
+            date(year, month, day)
+        except ValueError:
+            return match.group(0)
+        return f"{day:02d}.{month:02d}.{year}"
+
+    s = re.sub(r"(?<!\d)(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?!\d)", _format_numeric_date, s)
     # Reject ambiguous dates without month or timeframe: "25", "на 25 число", "до 25-го".
     if re.search(r"\d", s) and not _DATE_NUM_RE.search(s) and not _PERIOD_RE.search(s):
         return None
@@ -180,11 +200,52 @@ _ROLE_WORDS = {
     "предыдущий", "сообщении",
 }
 _CUSTOMER_ALLOWED_RE = re.compile(r"[^0-9A-Za-zА-Яа-яЁё\s\-'\"«»№&]")
+_PROFANITY_RE = re.compile(
+    r"\b(ху[йеяиё]\w*|пизд\w*|еб[ауеё]\w*|ёб\w*|бля\w*|долбо[её]б\w*|мудак\w*|мудил\w*|"
+    r"залуп\w*|гандон\w*|жоп\w*|нахуй|нахер)\b|иди\s+в\s+жопу",
+    re.IGNORECASE,
+)
+_PHONE_LIKE_RE = re.compile(r"(?<![\d])\+?\d[\d\s\-()]{8,20}\d(?!\d)")
+
+
+def contains_profanity(text: object) -> bool:
+    return bool(text and _PROFANITY_RE.search(str(text)))
+
+
+def describe_phone_problem(text: object) -> tuple[str, str] | None:
+    """If text contains a phone-like number that is not a valid Russian number, explain why."""
+    if not text:
+        return None
+    invalid: tuple[str, str] | None = None
+    for match in _PHONE_LIKE_RE.finditer(str(text)):
+        raw = match.group(0).strip()
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) < 7:
+            continue
+        if normalize_phone(raw) is not None:
+            return None
+        if invalid is not None:
+            continue
+        if len(digits) == 11 and digits[0] == "9":
+            reason = "11 цифр, но номер начинается с 9, а не с +7 или 8"
+        elif len(digits) not in (10, 11):
+            reason = (
+                f"в номере {len(digits)} цифр, а для российского номера нужно "
+                "10 цифр без кода страны или 11 с +7/8"
+            )
+        else:
+            national = digits[1:] if len(digits) == 11 and digits[0] in "78" else digits
+            code = national[:3]
+            reason = f"код {code} не относится к известным российским кодам операторов или городов"
+        invalid = (raw, reason)
+    return invalid
 
 
 def normalize_customer_name(value: object) -> str | None:
     """Заказчик: имя, ФИО или организация (ООО, ИП и т.д.). Роли и клички отклоняются."""
     if value is None:
+        return None
+    if contains_profanity(value):
         return None
     s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
     s = _URL_RE.sub(" ", s)
@@ -221,6 +282,8 @@ def normalize_customer_name(value: object) -> str | None:
 
 def normalize_name(value: object) -> str | None:
     if value is None:
+        return None
+    if contains_profanity(value):
         return None
     s = _CTRL_RE.sub(" ", str(value)).replace("\n", " ").replace("\r", " ")
     s = _URL_RE.sub(" ", s)

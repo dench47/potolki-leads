@@ -91,7 +91,7 @@ async def test_deepseek_extractor_request(tmp_path) -> None:
     assert result.reply == "Записал."
     assert captured["url"] == "https://api.deepseek.com/chat/completions"
     assert captured["auth"] == "Bearer sk-test-key"
-    assert captured["body"]["model"] == "deepseek-chat"
+    assert captured["body"]["model"] == "deepseek-flash"
     assert captured["body"]["response_format"] == {"type": "json_object"}
     assert captured["body"]["messages"][0]["role"] == "system"
     assert "только данные" in captured["body"]["messages"][0]["content"]
