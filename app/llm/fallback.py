@@ -19,6 +19,16 @@ _PHONE_CANDIDATE_RE = re.compile(
 )
 _AREA_RE = re.compile(r"(-?\d+(?:[.,]\d+)?)", re.IGNORECASE)
 _AREA_UNIT_RE = re.compile(r"(кв|м2|м²|квадрат|метр|\bм\b)", re.IGNORECASE)
+# A chat line is taken as a deadline only if it mentions a date or a timeframe.
+# Otherwise any stray phrase would end up in the lead as its "deadline".
+_DEADLINE_HINT_RE = re.compile(
+    r"(срочн|скорее|скорей|быстрее|завтра|сегодня|выходн|праздник|новосель|ремонт|"
+    r"месяц|недел|год|лет|\bдн[еяий]|суток|квартал|"
+    r"январ|феврал|март|апрел|ма[йяе]\b|июн|июл|август|сентябр|октябр|ноябр|декабр|"
+    r"весн|осен|зим|числ\w*|\bдат[ауые]?\b|срок|в\s+течение|ближайш|не\s+тороп|"
+    r"\bдо\s+\d|\bчерез\s+\d|\d{1,2}\s*[./-]\s*\d)",
+    re.IGNORECASE,
+)
 _GREETING_RE = re.compile(
     r"^(привет|здравствуй\w*|добр\w+\s+(день|вечер|утро)|hello|hi)\b", re.IGNORECASE
 )
@@ -292,7 +302,12 @@ def rule_extract(lead: Lead, text: str) -> Extraction:
             text_without_phone,
         ).strip(" ,;:-")
         cleaned = normalize_deadline(cleaned)
-        if cleaned and "?" not in cleaned and re.search(r"[A-Za-zА-Яа-яЁё0-9]", cleaned):
+        if (
+            cleaned
+            and "?" not in cleaned
+            and _DEADLINE_HINT_RE.search(cleaned)
+            and re.search(r"[A-Za-zА-Яа-яЁё0-9]", cleaned)
+        ):
             result.deadline = cleaned
 
     if (lead.name is None or lead.contact_name is None) and not detect_injection(source):

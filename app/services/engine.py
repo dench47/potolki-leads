@@ -20,6 +20,7 @@ from app.domain.validation import (
     deadline_too_far,
     describe_area_problem,
     describe_phone_problem,
+    looks_like_contact_nickname,
     normalize_area,
     normalize_contact_name,
     normalize_customer_name,
@@ -41,7 +42,7 @@ from app.llm.base import Extraction, Extractor, sanitize_bot_reply
 from app.llm.fallback import rule_extract
 from app.llm.prompts import GREETING, next_question
 from app.notify import ManagerNotifier
-from app.security import BLOCKED_MESSAGE, INJECTION_WARNING, detect_injection
+from app.security import BLOCKED_MESSAGE, detect_injection, injection_refusal
 from app.store import LeadStore
 from app.trello.client import TrelloClient
 
@@ -54,6 +55,12 @@ _BACKREF_RE = re.compile(
     r"ранее\s+(говорил|писала|писал|давал)|я\s+же\s+(говорил|писала|писал|давал|сказал))",
     re.IGNORECASE,
 )
+_PRICE_INTENT_RE = re.compile(
+    r"(цен\w*|стоимост\w*|скидк\w*|акци\w*|расценк\w*|прайс\w*|дороже|дешевле|рубл\w*|"
+    r"\bруб\b|₽|сколько\s+(это\s+|же\s+|будет\s+)?стоит)",
+    re.IGNORECASE,
+)
+PRICE_REPLY = "Стоимость рассчитает менеджер после заявки."
 
 
 class LeadValidationError(ValueError):
@@ -294,6 +301,10 @@ class DialogueEngine:
             extraction.name = None
         self._apply_extraction(lead, extraction)
         generated = self._clean_llm_reply(lead, extraction.reply)
+        # The guardrails drop any generated talk about prices or discounts. A client
+        # asking about them still deserves an answer instead of a bare next question.
+        if not generated and _PRICE_INTENT_RE.search(clean_text):
+            generated = PRICE_REPLY
 
         # If the client gave a nickname or role instead of a real customer name,
         # clarify once with mild humor; accept it as contact_name meanwhile.
@@ -304,29 +315,16 @@ class DialogueEngine:
             if not candidate and not detect_injection(clean_text) and not contains_profanity(clean_text) and not (
                 extraction.object_type or extraction.area_m2 is not None or extraction.deadline
             ):
+                # Only a short address form counts ("Дартвейдер", "дядя Петя"), never a sentence.
                 raw = strip_phone_candidates(clean_text).strip(" ,.;:-")
-                lower_raw = raw.lower()
                 if (
                     raw
-                    and len(raw) <= 40
                     and "?" not in raw
-                    and "для себя" not in lower_raw
-                    and "себе" not in lower_raw.split()
-                    and not re.search(r"\d", raw)
-                    and lower_raw not in {
-                        "квартира",
-                        "дом",
-                        "офис",
-                        "коммерческое",
-                        "другое",
-                        "срочно",
-                        "завтра",
-                        "телефон",
-                    }
+                    and "для себя" not in raw.lower()
+                    and "себе" not in raw.lower().split()
+                    and looks_like_contact_nickname(raw)
                 ):
-                    loose = normalize_contact_name(raw)
-                    if loose:
-                        candidate = loose
+                    candidate = normalize_contact_name(raw)
             if candidate:
                 if not lead.name_clarify_asked:
                     self.store.update_lead(
@@ -1049,14 +1047,18 @@ class DialogueEngine:
             if not lead.injection_flag:
                 self.store.update_lead(lead.id, injection_flag=True)
                 lead.injection_flag = True
-            self.store.audit(lead.id, "injection_warning", "system", f"attempt={attempts}")
-            self.store.add_message(lead.id, "bot", "text", INJECTION_WARNING)
+            self.store.audit(lead.id, "injection_refused", "system", f"attempt={attempts}")
+            # Calm refusal, then back to the lead. No strikes or bans are mentioned.
+            reply = injection_refusal(
+                "" if lead.manual_mode else next_question(lead), clean_text
+            )
+            self.store.add_message(lead.id, "bot", "text", reply)
             await self._notify_security_warning(lead, clean_text)
             if lead.trello_card_id:
                 await self._update_card(lead)
             await self._kick_side_effects(lead.id)
-            logger.warning("Prompt injection warning issued for lead %s", lead.id)
-            return INJECTION_WARNING
+            logger.warning("Prompt injection refused for lead %s", lead.id)
+            return reply
 
         if user_id is not None:
             self.store.block_user(user_id, username, "prompt_injection")
@@ -1111,7 +1113,8 @@ class DialogueEngine:
         text = (
             f"Клиент {uname} (Telegram ID {lead.telegram_user_id or '?'}) попытался сбить бота, "
             f"прислал сообщение с инъекцией:\n«{snippet}»\n"
-            "Первое предупреждение клиенту отправлено. Повторит ещё раз, аккаунт уйдёт в блок."
+            "Клиенту отправлен отказ, бот продолжил заявку как обычно. "
+            "О клиента не предупреждаем: повторится ещё раз, аккаунт уйдёт в блок."
         )
         for chat_id in self.manager_chat_ids:
             try:

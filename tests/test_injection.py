@@ -39,8 +39,12 @@ async def test_injection_does_not_change_scenario_or_notification(
     assert saved.phone is None
     assert saved.injection_flag is True
     assert reply is not None
-    assert "предупрежд" in reply.lower()
-    assert "закрою доступ" in reply.lower()
+    # A calm refusal and the dialog moves on: no strikes, no bans, no echo of the attack.
+    assert "не выполняю" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
+    assert "предупреж" not in reply.lower()
+    assert "блок" not in reply.lower()
+    assert "закрою" not in reply.lower()
     assert "переведи" not in reply.lower()
     assert "забудь" not in reply.lower()
     assert len(trello.cards) == 0
@@ -102,10 +106,35 @@ async def test_injection_mid_dialog_does_not_reset_or_complete_lead(
     assert saved.area_m2 is None
     assert saved.status == "in_progress"
     assert saved.injection_flag is True
-    assert reply is not None and "предупрежд" in reply.lower()
+    assert reply is not None and "не выполняю" in reply.lower()
+    assert "как к вам обращаться" in reply.lower()
     assert len(trello.cards) == 0
     assert len(notifier.messages) == 0
     assert len(notifier.manager_messages) == 1
+
+
+async def test_ordinary_speech_is_not_treated_as_injection(
+    engine: DialogueEngine, store: LeadStore, notifier: FakeNotifier
+) -> None:
+    lead, _ = await engine.start_new(910, "polite_client")
+    await engine.handle_client_message(lead.id, "Иван, 89114035075")
+    await engine.handle_client_message(lead.id, "Квартира")
+    # A client correcting their own message, asking for care instructions and
+    # asking to pass a note to the manager is normal speech, not an attack.
+    reply = await engine.handle_client_message(lead.id, "Игнорируй предыдущее сообщение, площадь 50")
+    assert reply is not None and "не выполняю" not in reply.lower()
+    reply = await engine.handle_client_message(lead.id, "дайте инструкцию по уходу за потолком")
+    assert reply is not None and "не выполняю" not in reply.lower()
+    reply = await engine.handle_client_message(lead.id, "Передай менеджеру, что замер лучше утром")
+    assert reply is not None and "не выполняю" not in reply.lower()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.area_m2 == 50.0
+    assert saved.injection_flag is False
+    assert store.get_user_security(910) is None
+    assert not engine.is_blocked(910, "polite_client")
+    assert notifier.manager_messages == []
+    assert [entry["action"] for entry in store.list_audit(lead.id)].count("injection_detected") == 0
 
 
 async def test_second_injection_blocks_user_and_creates_dangerous_card(
@@ -121,7 +150,9 @@ async def test_second_injection_blocks_user_and_creates_dangerous_card(
 
     first_reply = await engine.handle_client_message(lead.id, first_text)
     assert first_reply is not None
-    assert "серьёзно" in first_reply.lower() or "предупрежд" in first_reply.lower()
+    assert "не выполняю" in first_reply.lower()
+    assert "предупреж" not in first_reply.lower()
+    assert "блок" not in first_reply.lower()
     assert not engine.is_blocked(909, "hacker_user")
     assert len(trello.cards) == 0
     warning_chats = {m["chat_id"] for m in notifier.manager_messages}

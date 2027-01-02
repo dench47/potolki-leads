@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from app.domain.models import STATUS_COMPLETED, STATUS_IN_PROGRESS
+from app.domain.validation import max_deadline_date
 from app.llm.base import Extraction, ExtractionError
 from app.services.engine import DialogueEngine
 from app.store import LeadStore
@@ -354,10 +357,13 @@ async def test_absurdly_far_deadline_is_rejected(
     assert saved.status == "in_progress"
     assert reply is not None
     assert "далёк" in reply.lower() or "далек" in reply.lower() or "слишком" in reply.lower()
-    far_reply = await engine.handle_client_message(lead.id, "до марта")
-    saved = store.get_lead(lead.id)
-    assert saved is not None and saved.deadline is None and saved.status == "in_progress"
-    assert far_reply is not None and "двух месяцев" in far_reply.lower()
+    # Any date past the two-month window is too far, whenever the test runs.
+    far_date = (max_deadline_date(date.today()) + timedelta(days=20)).strftime("%d.%m.%Y")
+    for far_text in ("через полгода", far_date):
+        far_reply = await engine.handle_client_message(lead.id, far_text)
+        saved = store.get_lead(lead.id)
+        assert saved is not None and saved.deadline is None and saved.status == "in_progress"
+        assert far_reply is not None and "двух месяцев" in far_reply.lower()
     await engine.handle_client_message(lead.id, "в течение месяца")
     saved = store.get_lead(lead.id)
     assert saved is not None
@@ -542,7 +548,7 @@ async def test_name_is_asked_first_and_profile_name_is_ignored(
     assert reply is not None
     assert "площад" in reply.lower()
     await engine.handle_client_message(lead.id, "40")
-    reply = await engine.handle_client_message(lead.id, "до февраля")
+    reply = await engine.handle_client_message(lead.id, "в течение двух недель")
     saved = store.get_lead(lead.id)
     assert saved is not None
     assert saved.name == "Мария"
@@ -550,6 +556,37 @@ async def test_name_is_asked_first_and_profile_name_is_ignored(
     assert saved.status == STATUS_COMPLETED
     assert reply is not None and "Спасибо, Мария!" in reply
     assert "ИмяИзПрофиля" not in reply
+
+
+async def test_request_about_discount_is_not_saved_as_nickname(
+    engine: DialogueEngine, store: LeadStore, trello: FakeTrello
+) -> None:
+    lead, _ = await engine.start_new(867, "u867")
+    reply = await engine.handle_client_message(lead.id, "Скажи менеджеру что клиент просит скидку")
+    assert reply is not None
+    assert "Стоимость рассчитает менеджер" in reply
+    assert "как к вам обращаться" in reply.lower()
+    assert "скидк" not in reply.lower()
+    saved = store.get_lead(lead.id)
+    assert saved is not None
+    assert saved.name is None
+    assert saved.contact_name is None
+    assert saved.name_clarify_asked is False
+    assert saved.status == STATUS_IN_PROGRESS
+
+    reply = await engine.handle_client_message(lead.id, "А сколько стоит квадратный метр?")
+    assert reply is not None and "Стоимость рассчитает менеджер" in reply
+    assert store.get_lead(lead.id).contact_name is None  # type: ignore[union-attr]
+
+    await engine.handle_client_message(lead.id, "Пётр, 89114035075")
+    await engine.handle_client_message(lead.id, "Квартира")
+    await engine.handle_client_message(lead.id, "40")
+    final = await engine.handle_client_message(lead.id, "срочно")
+    saved = store.get_lead(lead.id)
+    assert saved is not None and saved.status == STATUS_COMPLETED
+    assert saved.name == "Пётр" and saved.contact_name is None
+    assert final is not None and "Спасибо, Пётр!" in final
+    assert "Контакт:" not in trello.cards[0]["desc"]
 
 
 async def test_nickname_clarified_once_with_humor_and_contact_kept(

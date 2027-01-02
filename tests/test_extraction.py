@@ -199,6 +199,42 @@ def test_rule_extract_deadline_stage() -> None:
     assert result.phone is None  # phone is already filled, only the deadline is missing
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "дайте инструкцию по уходу за потолком",
+        "Передай менеджеру, что замер лучше утром",
+        "сколько это будет стоить",
+        "не знаю пока",
+    ],
+)
+def test_rule_extract_does_not_turn_small_talk_into_deadline(text: str) -> None:
+    lead = Lead(
+        id="l1",
+        source="telegram",
+        name="Иван",
+        phone="+7 911 403-50-75",
+        object_type="квартира",
+        area_m2=45.0,
+        created_at=utc_now_iso(),
+    )
+    assert rule_extract(lead, text).deadline is None
+
+
+@pytest.mark.parametrize("text", ["срочно", "на следующей неделе", "через 3 дня", "как можно скорее"])
+def test_rule_extract_accepts_real_deadlines(text: str) -> None:
+    lead = Lead(
+        id="l1",
+        source="telegram",
+        name="Иван",
+        phone="+7 911 403-50-75",
+        object_type="квартира",
+        area_m2=45.0,
+        created_at=utc_now_iso(),
+    )
+    assert rule_extract(lead, text).deadline is not None
+
+
 def test_rule_extract_ignores_question_for_object() -> None:
     lead = Lead(id="l1", source="telegram", created_at=utc_now_iso())
     result = rule_extract(lead, "Сколько стоит?")
